@@ -1,0 +1,328 @@
+use cg_core::camera::Camera;
+use cg_core::coords::{ScreenPoint, Tile, TILE_HEIGHT, TILE_WIDTH};
+use cg_core::movement::Walker;
+use cg_core::resources::{Resources, animation::{Animation, Playback}, map::{Map, Picture}};
+use macroquad::prelude::*;
+
+use super::assets::{Effects, Textures};
+use super::centered_text;
+use crate::input::FrameInput;
+use crate::render::sprite::{Layer, draw_sprites};
+
+mod online;
+pub(super) use online::Online;
+
+struct Actor {
+    animation: Animation,
+    pack: usize,
+    clip: usize,
+    player: Playback,
+}
+
+impl Actor {
+    fn load(resources: &Resources) -> Option<Self> {
+        let archive = resources.animations.first()?;
+        let animation = archive.load(0).map_err(|err| log::warn!("Actor: {err}")).ok()?;
+        Some(Self { animation, pack: archive.pack, clip: 0, player: Playback::default() })
+    }
+
+    fn select(&mut self, walker: &Walker) {
+        let action = if walker.destination().is_some() { 1 } else { 0 };
+        let clips = &self.animation.clips;
+        let clip = clips.iter().position(|c| c.action == action && c.direction == walker.direction)
+            .or_else(|| clips.iter().position(|c| c.action == action)).unwrap_or(0);
+        if self.clip != clip {
+            self.clip = clip;
+            self.player = Playback::default();
+        }
+    }
+
+    fn update(&mut self, walker: &Walker, dt: f32, effects: &mut Effects) {
+        self.select(walker);
+        self.player.advance(&self.animation.clips[self.clip], dt.min(0.1), true, |frame| {
+            effects.trigger(frame.sound());
+        });
+    }
+}
+
+struct Level {
+    map: Map,
+    walker: Option<Walker>,
+    camera: Camera,
+    follow: bool,
+    hover: Tile,
+    visible: Vec<(Tile, Picture, Layer)>,
+    textures: Textures,
+}
+
+fn viewport() -> ScreenPoint {
+    ScreenPoint { x: screen_width() * 0.5, y: screen_height() * 0.5 }
+}
+
+impl Level {
+    fn new(map: Map, destination: Option<Tile>) -> Self {
+        let center = Tile { x: map.width / 2, y: map.height / 2 };
+        let spawn = map.spawn(destination.unwrap_or(center));
+        let mut camera = Camera::default();
+        camera.focus(spawn.unwrap_or(center).center());
+        Self {
+            map, walker: spawn.map(Walker::new), camera,
+            follow: true, hover: center, visible: Vec::new(), textures: Textures::default(),
+        }
+    }
+
+    fn prepare(&mut self, resources: &mut Resources, actor: Option<&Actor>) {
+        self.textures.begin();
+        self.visible.clear();
+        let view = viewport();
+        let center = self.camera.unproject(view, view);
+        let zoom = self.camera.zoom();
+        let span_x = view.x / zoom + self.map.margin.0;
+        let span_y = view.y / zoom + self.map.margin.1;
+        let radius = (span_x / TILE_WIDTH + span_y / TILE_HEIGHT).ceil() as i32 + 1;
+        let mid = center.tile();
+        for y in mid.y.saturating_sub(radius).max(0)..=mid.y.saturating_add(radius).min(self.map.height - 1) {
+            for x in mid.x.saturating_sub(radius).max(0)..=mid.x.saturating_add(radius).min(self.map.width - 1) {
+                let tile = Tile { x, y };
+                let pos = tile.center();
+                if (pos.x - center.x).abs() > span_x || (pos.y - center.y).abs() > span_y {
+                    continue;
+                }
+                let cell = &self.map.cells[(y * self.map.width + x) as usize];
+                for (id, object) in [(cell.ground, false), (cell.object, true)] {
+                    if id == 0 { continue; }
+                    let Some(&pic) = self.map.pictures.get(&(id, object)) else { continue };
+                    let left = pos.x + pic.offset.0 as f32 - center.x;
+                    let top = pos.y + pic.offset.1 as f32 - center.y;
+                    if left > view.x / zoom || left + (pic.size.0 as f32) < -view.x / zoom
+                        || top > view.y / zoom || top + (pic.size.1 as f32) < -view.y / zoom {
+                        continue;
+                    }
+                    let layer = if object && !pic.ground { Layer::Object } else { Layer::Ground };
+                    self.textures.prepare(pic.key, resources);
+                    self.visible.push((tile, pic, layer));
+                }
+            }
+        }
+        if let Some(actor) = actor {
+            let frame = actor.animation.clips[actor.clip].frames[actor.player.index];
+            self.textures.prepare((actor.pack, frame.row as u64), resources);
+        }
+    }
+
+    fn control(&mut self, input: &FrameInput, dt: f32, message: &mut String) {
+        let mouse = ScreenPoint { x: input.position.0, y: input.position.1 };
+        let held = |key| if input.keys_down.contains(&key) { 1.0 } else { 0.0 };
+        let direction = vec2(held(KeyCode::D) - held(KeyCode::A), held(KeyCode::S) - held(KeyCode::W));
+        if direction != Vec2::ZERO || input.middle.down {
+            self.follow = false;
+            let pan = direction.normalize_or_zero() * 480.0 * dt.min(0.1);
+            self.camera.pan_pixels(pan.x, pan.y);
+            if input.middle.down && !input.middle.pressed {
+                self.camera.pan_pixels(-input.movement.0, -input.movement.1);
+            }
+        }
+        if input.wheel.1 != 0.0 {
+            let anchor = if self.follow { viewport() } else { mouse };
+            let factor = if input.wheel.1 > 0.0 { 1.25 } else { 0.8 };
+            self.camera.zoom_at(anchor, viewport(), factor);
+        }
+        if input.keys_pressed.contains(&KeyCode::Home) {
+            self.camera = Camera::default();
+            self.follow = true;
+        }
+        if input.keys_pressed.contains(&KeyCode::Space) { self.follow = true; }
+        self.hover = self.camera.unproject(mouse, viewport()).tile();
+        if let Some(walker) = &mut self.walker {
+            if input.right.pressed {
+                walker.stop();
+                message.clear();
+            } else if input.left.pressed {
+                if walker.go(&self.map, self.hover) {
+                    message.clear();
+                } else {
+                    *message = "Blocked or unreachable".into();
+                }
+            }
+        }
+    }
+
+    fn draw(&self, actor: Option<&Actor>, collision: bool, resources: &Resources, online: Option<&Online>) {
+        let view = viewport();
+        let mut sprites = Vec::with_capacity(self.visible.len() + 1);
+        for &(tile, pic, layer) in &self.visible {
+            let Some(image) = self.textures.get(pic.key) else { continue };
+            let mut sprite = image.sprite(tile.center(), layer);
+            if let Some([x, y, w, h]) = pic.crop {
+                sprite.source = Rect::new(x as f32, y as f32, w as f32, h as f32);
+                sprite.size = vec2(w as f32, h as f32);
+                sprite.anchor = -vec2(pic.offset.0 as f32, pic.offset.1 as f32) / sprite.size;
+            }
+            if layer == Layer::Object {
+                if let Some(walker) = &self.walker {
+                    let pos = walker.position();
+                    let left = sprite.position.x + pic.offset.0 as f32;
+                    let top = sprite.position.y + pic.offset.1 as f32;
+                    if sprite.position.y > pos.y && (left..left + sprite.size.x).contains(&pos.x)
+                        && (top..top + sprite.size.y).contains(&(pos.y - 24.0))
+                    {
+                        sprite.tint.a = 0.45;
+                    }
+                }
+            } else if collision {
+                if let Some(cell) = self.map.cell(tile) {
+                    sprite.tint = if cell.exit { GOLD } else if cell.walkable { GREEN } else { RED };
+                }
+            }
+            sprites.push(sprite);
+        }
+        let mut marker = None;
+        if let Some(walker) = &self.walker {
+            let pos = walker.position();
+            if let Some(sprite) = actor.and_then(|a| self.textures.actor(
+                a.pack, &a.animation.clips[a.clip], a.player.index, pos,
+            )) {
+                sprites.push(sprite);
+            } else {
+                marker = Some(self.camera.project(pos, view));
+            }
+        }
+        if let Some(world) = online { world.add_sprites(&mut sprites); }
+        draw_sprites(&self.camera, view, sprites);
+        if let Some(p) = marker { draw_circle(p.x, p.y, 8.0, ORANGE); }
+        if let Some(goal) = self.walker.as_ref().and_then(Walker::destination) {
+            self.outline(goal, GOLD);
+        }
+        if online.is_some() { return; }
+        draw_rectangle(
+            0.0, screen_height() - 148.0, screen_width(), 148.0,
+            Color::from_rgba(10, 16, 24, 205),
+        );
+        if let Some(cell) = self.map.cell(self.hover) {
+            self.outline(self.hover, if cell.walkable { SKYBLUE } else { RED });
+            let state = if cell.exit { "Exit" } else if cell.walkable { "Open" } else { "Blocked" };
+            let label = format!("({}, {})   Ground {}   Object {}   {state}",
+                self.hover.x, self.hover.y, cell.ground, cell.object);
+            centered_text(&label, screen_height() - 72.0, 20, WHITE);
+        }
+        let player = self.walker.as_ref().map(|w| format!("Player ({}, {})", w.tile.x, w.tile.y))
+            .unwrap_or_else(|| "No walkable tiles".into());
+        let heading = format!("Map {}   {} x {}   {player}   {}   {}",
+            self.map.id, self.map.width, self.map.height,
+            if self.follow { "Follow" } else { "Free" }, resources.palette_name());
+        centered_text(&heading, screen_height() - 98.0, 22, WHITE);
+    }
+
+    fn outline(&self, tile: Tile, color: Color) {
+        let p = self.camera.project(tile.center(), viewport());
+        let w = TILE_WIDTH * self.camera.zoom() * 0.5;
+        let h = TILE_HEIGHT * self.camera.zoom() * 0.5;
+        for dx in [-w, w] {
+            for dy in [-h, h] {
+                draw_line(p.x + dx, p.y, p.x, p.y + dy, 2.0, color);
+            }
+        }
+    }
+}
+
+pub struct Viewer {
+    index: usize,
+    level: Option<Level>,
+    actor: Option<Actor>,
+    collision: bool,
+    message: String,
+}
+
+impl Viewer {
+    pub fn new(resources: &mut Resources) -> Self {
+        let mut viewer = Self {
+            index: 0, level: None, actor: Actor::load(resources),
+            collision: false, message: String::new(),
+        };
+        let index = resources.maps.iter().position(|map| map.id == 1512).unwrap_or(0);
+        viewer.load(resources, index, None);
+        viewer
+    }
+
+    fn load(&mut self, resources: &mut Resources, index: usize, target: Option<Tile>) {
+        match resources.load_map(index) {
+            Ok(map) => {
+                if target.is_some_and(|t| !map.walkable(t)) {
+                    self.message = "Destination unavailable in local map".into();
+                    return;
+                }
+                let mut level = Level::new(map, target);
+                if let (Some(actor), Some(walker)) = (&mut self.actor, &level.walker) {
+                    actor.player = Playback::default();
+                    actor.select(walker);
+                }
+                level.prepare(resources, self.actor.as_ref());
+                self.message.clear();
+                self.index = index;
+                log::info!("Opened map {}", level.map.id);
+                self.level = Some(level);
+            }
+            Err(error) => {
+                self.message = format!("Map load failed: {error}");
+                log::warn!("{}", self.message);
+            }
+        }
+    }
+
+    pub fn update(&mut self, dt: f32, input: &FrameInput, res: &mut Resources, effects: &mut Effects) {
+        let pressed = &input.keys_pressed;
+        let n = res.maps.len();
+        if n == 0 { return; }
+        if pressed.contains(&KeyCode::PageUp) || pressed.contains(&KeyCode::PageDown) {
+            let step = if pressed.contains(&KeyCode::PageUp) { n - 1 } else { 1 };
+            let index = (self.index + step) % n;
+            self.index = index;
+            self.load(res, index, None);
+            return;
+        }
+        let Some(level) = &mut self.level else { return };
+        if pressed.contains(&KeyCode::C) { self.collision = !self.collision; }
+        if pressed.contains(&KeyCode::P) {
+            res.cycle_palette(1);
+            level.textures = Textures::default();
+        }
+        level.control(input, dt, &mut self.message);
+        if let Some(walker) = &mut level.walker {
+            let arrived = walker.update(dt);
+            if let Some(actor) = &mut self.actor { actor.update(walker, dt, effects); }
+            if level.follow { level.camera.focus(walker.position()); }
+            let use_exit = walker.destination().is_none() && pressed.contains(&KeyCode::Enter);
+            if (arrived || use_exit) && level.map.cell(walker.tile).is_some_and(|c| c.exit) {
+                if let Some(&(id, pos)) = res.warps.get(&(level.map.id, walker.tile)) {
+                    if let Some(index) = res.maps.iter().position(|m| m.id == id) {
+                        self.load(res, index, Some(pos));
+                        return;
+                    }
+                    self.message = format!("Map {id} is not cached locally");
+                } else {
+                    self.message = "No offline destination for this exit".into();
+                }
+            }
+        }
+        let mouse = ScreenPoint { x: input.position.0, y: input.position.1 };
+        level.hover = level.camera.unproject(mouse, viewport()).tile();
+        level.prepare(res, self.actor.as_ref());
+    }
+
+    pub fn draw(&self, resources: &Resources) {
+        clear_background(Color::from_rgba(20, 26, 36, 255));
+        if let Some(level) = &self.level {
+            level.draw(self.actor.as_ref(), self.collision, resources, None);
+        }
+        let bottom = screen_height();
+        let on_exit = self.level.as_ref().is_some_and(|level| {
+            level.walker.as_ref().is_some_and(|walker| {
+                walker.destination().is_none() && level.map.cell(walker.tile).is_some_and(|c| c.exit)
+            })
+        });
+        let message = if on_exit && self.message.is_empty() { "Enter: use exit" } else { &self.message };
+        centered_text(message, bottom - 124.0, 20, ORANGE);
+        centered_text("Left: walk   Right: stop   WASD/Middle: pan   Wheel: zoom   Space: follow   Home: reset", bottom - 44.0, 18, WHITE);
+        centered_text("PgUp/Dn: map   P: palette   C: collision   F9: title", bottom - 18.0, 18, SKYBLUE);
+    }
+}

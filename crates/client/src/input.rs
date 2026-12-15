@@ -25,6 +25,7 @@ pub enum Action {
 
 #[derive(Default)]
 pub struct FrameInput {
+    pub text: String,
     pub keys_pressed: HashSet<KeyCode>,
     pub keys_down: HashSet<KeyCode>,
     pub keys_released: HashSet<KeyCode>,
@@ -46,6 +47,10 @@ impl FrameInput {
     }
 
     pub fn poll(&mut self) {
+        self.text.clear();
+        while let Some(c) = get_char_pressed() {
+            if !c.is_control() { self.text.push(c); }
+        }
         self.close_requested = is_quit_requested();
         self.keys_pressed = get_keys_pressed();
         self.keys_down = get_keys_down();

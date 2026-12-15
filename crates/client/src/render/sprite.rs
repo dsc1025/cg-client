@@ -4,6 +4,7 @@ use macroquad::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Layer {
+    Ground,
     Shadow,
     Object,
 }
@@ -16,6 +17,7 @@ pub struct Sprite<'a> {
     pub anchor: Vec2,
     pub tint: Color,
     pub layer: Layer,
+    pub flip: (bool, bool),
 }
 
 pub fn draw_sprites<'a>(
@@ -47,6 +49,8 @@ pub fn draw_sprites<'a>(
             DrawTextureParams {
                 dest_size: Some(size),
                 source: Some(sprite.source),
+                flip_x: sprite.flip.0,
+                flip_y: sprite.flip.1,
                 ..Default::default()
             },
         );

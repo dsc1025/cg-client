@@ -1,0 +1,256 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::coords::Tile;
+use super::Resources;
+
+pub type Warps = HashMap<(u32, Tile), (u32, Tile)>;
+pub(super) type TileIndex = HashMap<u32, Picture>;
+
+pub fn read_warps(path: &Path) -> io::Result<Warps> {
+    let bytes = fs::read(path)?;
+    let mut warps = Warps::new();
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        if line.starts_with('#') { continue; }
+        let values = line.split('\t').skip(1).take(6)
+            .map(|v| v.trim().parse::<i32>()).collect::<Result<Vec<_>, _>>();
+        let Ok(fields) = values else { continue };
+        if let [from, x, y, to, tx, ty] = fields[..] {
+            warps.insert((from as u32, Tile { x, y }), (to as u32, Tile { x: tx, y: ty }));
+        }
+    }
+    Ok(warps)
+}
+
+pub struct MapFile {
+    pub id: u32,
+    path: PathBuf,
+    cut: Option<PathBuf>,
+}
+
+pub(super) fn catalog(resources: &Resources, root: &Path) -> Vec<MapFile> {
+    let mut files = Vec::new();
+    for path in resources.files.keys().filter(|p| p.starts_with(root)) {
+        if path.extension().and_then(|e| e.to_str()) != Some("dat") { continue; }
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse().ok()) else {
+            continue;
+        };
+        let name = format!("{id}.cut");
+        let cut = resources.files.keys().find(|p| p.file_name().and_then(|s| s.to_str()) == Some(name.as_str())).cloned();
+        files.push(MapFile { id, path: path.clone(), cut });
+    }
+    files.sort_by_key(|m| m.id);
+    files
+}
+
+#[derive(Clone, Copy)]
+pub struct Picture {
+    pub key: (usize, u64),
+    pub crop: Option<[u16; 4]>,
+    pub offset: (i32, i32),
+    pub size: (u32, u32),
+    pub ground: bool,
+    blocked: bool,
+    footprint: (u8, u8),
+}
+
+#[derive(Clone, Default)]
+pub struct Cell {
+    pub ground: u16,
+    pub object: u16,
+    pub exit: bool,
+    pub walkable: bool,
+}
+
+pub struct Map {
+    pub id: u32,
+    pub width: i32,
+    pub height: i32,
+    pub cells: Vec<Cell>,
+    pub pictures: HashMap<(u16, bool), Picture>,
+    pub margin: (f32, f32),
+}
+
+fn word(b: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes([b[i], b[i + 1]])
+}
+
+fn dword(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
+}
+
+impl Resources {
+    pub fn load_map(&mut self, index: usize) -> io::Result<Map> {
+        self.ensure_tiles()?;
+        let map = self.maps.get(index).ok_or_else(|| io::Error::other("No map data"))?;
+        map.read(self.tiles.as_ref().unwrap())
+    }
+
+    fn ensure_tiles(&mut self) -> io::Result<()> {
+        if self.tiles.is_none() {
+            let mut tiles = TileIndex::new();
+            for (pack, source) in self.packs.iter().enumerate() {
+                let bytes = fs::read(&source.index)?;
+                for (row, entry) in bytes.chunks_exact(40).enumerate() {
+                    let serial = dword(entry, 36);
+                    if serial == 0 || !(1..=4096).contains(&dword(entry, 20))
+                        || !(1..=4096).contains(&dword(entry, 24)) {
+                        continue;
+                    }
+                    tiles.entry(serial).or_insert(Picture {
+                        key: (pack, row as u64),
+                        crop: None,
+                        offset: (dword(entry, 12) as i32, dword(entry, 16) as i32),
+                        size: (dword(entry, 20), dword(entry, 24)),
+                        ground: entry[31] == 1,
+                        blocked: entry[30] & 1 == 0,
+                        footprint: (entry[28].max(1), entry[29].max(1)),
+                    });
+                }
+            }
+            self.tiles = Some(tiles);
+        }
+        Ok(())
+    }
+
+    pub fn apply_region(&mut self, map: &mut Map, origin: Tile, width: usize, layers: &[Vec<u16>; 3]) -> io::Result<()> {
+        self.ensure_tiles()?;
+        let n = layers[0].len();
+        if !(1..=45).contains(&width) || n == 0 || n % width != 0 || n / width > 45
+            || layers[1].len() != n || layers[2].len() > n || origin.x < 0 || origin.y < 0
+            || origin.x > map.width - width as i32 || origin.y > map.height - (n / width) as i32 {
+            return Err(io::Error::other("Invalid region"));
+        }
+        let cuts = self.maps.iter().find(|m| m.id == map.id)
+            .and_then(|m| m.cut.as_ref()).map(fs::read).transpose()?;
+        let region = build(map.id, width as u32, (n / width) as u32, self.tiles.as_ref().unwrap(), cuts,
+            |i| (layers[0][i], layers[1][i], 0xc000 | (layers[2].get(i).copied().unwrap_or(0) & 0x01ff)));
+        map.pictures.extend(region.pictures);
+        map.margin.0 = map.margin.0.max(region.margin.0);
+        map.margin.1 = map.margin.1.max(region.margin.1);
+        for (i, cell) in region.cells.into_iter().enumerate() {
+            let offset = (origin.y as usize + i / width) * map.width as usize + origin.x as usize + i % width;
+            map.cells[offset] = cell;
+        }
+        Ok(())
+    }
+}
+
+impl MapFile {
+    fn read(&self, tiles: &TileIndex) -> io::Result<Map> {
+        if fs::metadata(&self.path)?.len() > 24_000_020 {
+            return Err(io::Error::other("Oversized map file"));
+        }
+        let data = fs::read(&self.path)?;
+        if data.len() < 20 || !data.starts_with(b"MAP") {
+            return Err(io::Error::other("Invalid MAP header"));
+        }
+        let width = dword(&data, 12);
+        let height = dword(&data, 16);
+        let area = u64::from(width) * u64::from(height);
+        if !(1..=4_000_000).contains(&area) || data.len() != 20 + 6 * area as usize {
+            return Err(io::Error::other("Incomplete or oversized map"));
+        }
+        let n = area as usize;
+        let cuts = self.cut.as_ref().map(fs::read).transpose()?;
+        if let Some(bytes) = &cuts {
+            if !bytes.starts_with(b"CUT") || bytes.len() < 12 || (bytes.len() - 12) % 18 != 0 {
+                return Err(io::Error::other("Invalid CUT data"));
+            }
+        }
+        Ok(build(self.id, width, height, tiles, cuts, |i| (
+            word(&data, 20 + i * 2), word(&data, 20 + (i + n) * 2), word(&data, 20 + (i + 2 * n) * 2),
+        )))
+    }
+}
+
+fn build(id: u32, width: u32, height: u32, tiles: &TileIndex, cuts: Option<Vec<u8>>,
+         read: impl Fn(usize) -> (u16, u16, u16)) -> Map {
+        let n = width as usize * height as usize;
+        let mut cells = Vec::with_capacity(n);
+        let mut pictures = HashMap::new();
+        let mut margin = (32.0_f32, 24.0_f32);
+        let mut blocked = vec![false; n];
+        for i in 0..n {
+            let (ground, object, flag) = read(i);
+            let exit = flag & 0xff == 10;
+            let mut walkable = ground != 0 && flag & 0xff00 == 0xc000;
+            for (id, is_object) in [(ground, false), (object, true)] {
+                if id == 0 || (is_object && (200..=265).contains(&id)) { continue; }
+                let Some(pic) = picture(tiles, cuts.as_deref(), id, is_object) else {
+                    walkable = false;
+                    continue;
+                };
+                if pictures.insert((id, is_object), pic).is_none() {
+                    let (x, y) = (pic.offset.0 as f32, pic.offset.1 as f32);
+                    margin.0 = margin.0.max(x.abs()).max((x + pic.size.0 as f32).abs());
+                    margin.1 = margin.1.max(y.abs()).max((y + pic.size.1 as f32).abs());
+                }
+                if pic.blocked && cuts.is_none() {
+                    let x = i % width as usize;
+                    let y = i / width as usize;
+                    let (east, south) = pic.footprint;
+                    for dy in 0..(south as usize).min(y + 1) {
+                        for dx in 0..(east as usize).min(width as usize - x) {
+                            blocked[i - dy * width as usize + dx] = true;
+                        }
+                    }
+                }
+            }
+            cells.push(Cell { ground, object, exit, walkable });
+        }
+        for (cell, obstacle) in cells.iter_mut().zip(blocked) {
+            if obstacle && !cell.exit { cell.walkable = false; }
+        }
+        Map { id, width: width as i32, height: height as i32, cells, pictures, margin }
+}
+
+fn picture(tiles: &TileIndex, cuts: Option<&[u8]>, id: u16, object: bool) -> Option<Picture> {
+    if let Some(cuts) = cuts {
+        let start = 12 + id.checked_sub(1000)? as usize * 18;
+        let record = cuts.get(start..start + 18)?;
+        let mut pic = *tiles.get(&dword(record, 0))?;
+        let rect = [word(record, 6), word(record, 8), word(record, 10), word(record, 12)];
+        if rect[2] == 0 || rect[3] == 0 || rect[0] as u32 + rect[2] as u32 > pic.size.0
+            || rect[1] as u32 + rect[3] as u32 > pic.size.1 { return None; }
+        pic.crop = Some(rect);
+        pic.size = (rect[2] as u32, rect[3] as u32);
+        pic.offset = (-(word(record, 14) as i16 as i32), -(word(record, 16) as i16 as i32));
+        pic.ground = !object;
+        return Some(pic);
+    }
+    let extended = if object { id == 25290 || id >= 30000 } else { id >= 20000 };
+    let serial = id as u32;
+    let key = if extended { serial + 200000 } else { serial };
+    tiles.get(&key).or_else(|| tiles.get(&serial)).copied()
+}
+
+impl Map {
+    pub fn index(&self, tile: Tile) -> Option<usize> {
+        if tile.x < 0 || tile.y < 0 || tile.x >= self.width || tile.y >= self.height {
+            return None;
+        }
+        Some((tile.y * self.width + tile.x) as usize)
+    }
+
+    pub fn tile(&self, index: usize) -> Tile {
+        Tile { x: index as i32 % self.width, y: index as i32 / self.width }
+    }
+
+    pub fn cell(&self, tile: Tile) -> Option<&Cell> {
+        self.cells.get(self.index(tile)?)
+    }
+
+    pub fn walkable(&self, tile: Tile) -> bool {
+        self.cell(tile).is_some_and(|cell| cell.walkable)
+    }
+
+    pub fn spawn(&self, near: Tile) -> Option<Tile> {
+        if self.walkable(near) { return Some(near); }
+        self.cells.iter().enumerate().filter(|(_, c)| c.walkable)
+            .map(|(i, _)| self.tile(i))
+            .min_by_key(|t| t.x.abs_diff(near.x) as u64 + t.y.abs_diff(near.y) as u64)
+    }
+}

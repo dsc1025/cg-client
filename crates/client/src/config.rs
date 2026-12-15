@@ -4,6 +4,28 @@ use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct AudioConfig {
+    pub music_volume: u8,
+    pub effect_volume: u8,
+    pub muted: bool,
+    pub title_bgm: u16,
+    pub world_bgm: u16,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            music_volume: 30,
+            effect_volume: 60,
+            muted: false,
+            title_bgm: 217,
+            world_bgm: 200,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub window_width: i32,
     pub window_height: i32,
@@ -13,6 +35,10 @@ pub struct Config {
     pub show_stats: bool,
     pub log_level: log::Level,
     pub resource_dir: PathBuf,
+    pub warp_file: Option<PathBuf>,
+    pub font_file: Option<PathBuf>,
+    pub server: String,
+    pub audio: AudioConfig,
 }
 
 impl Default for Config {
@@ -26,6 +52,10 @@ impl Default for Config {
             show_stats: true,
             log_level: log::Level::Info,
             resource_dir: PathBuf::from("../CrossGate"),
+            warp_file: None,
+            font_file: None,
+            server: "192.168.0.201:19032".into(),
+            audio: AudioConfig::default(),
         }
     }
 }
@@ -43,6 +73,8 @@ impl Config {
         });
         if let Some(base) = path.parent() {
             config.resource_dir = base.join(&config.resource_dir);
+            config.warp_file = config.warp_file.map(|path| base.join(path));
+            config.font_file = config.font_file.map(|path| base.join(path));
         }
         config
     }
@@ -53,8 +85,10 @@ impl Config {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(error.to_string()),
         };
-        let config: Self = toml::from_str(text.trim_start_matches('\u{feff}'))
+        let mut config: Self = toml::from_str(text.trim_start_matches('\u{feff}'))
             .map_err(|error| error.to_string())?;
+        config.audio.music_volume = config.audio.music_volume.min(100);
+        config.audio.effect_volume = config.audio.effect_volume.min(100);
         if config.window_width <= 0 || config.window_height <= 0 {
             return Err("window dimensions must be positive".into());
         }

@@ -1,10 +1,13 @@
 mod app;
+mod audio;
 mod config;
 mod input;
 mod logging;
+mod network;
 mod render;
 mod scene;
 mod timing;
+mod ui;
 
 use macroquad::prelude::Conf;
 

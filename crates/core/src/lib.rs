@@ -1,5 +1,6 @@
 pub mod camera;
 pub mod coords;
+pub mod movement;
 pub mod resources;
 
 use std::time::Duration;

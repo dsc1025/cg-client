@@ -1,3 +1,5 @@
+pub mod animation;
+pub mod map;
 mod texture;
 
 pub use texture::Palette;
@@ -28,7 +30,13 @@ pub struct Graphic {
 
 #[derive(Default)]
 pub struct Resources {
-    palette: Option<Palette>,
+    palettes: Vec<(String, Palette)>,
+    active_palette: usize,
+    pub animations: Vec<animation::Archive>,
+    pub maps: Vec<map::MapFile>,
+    pub sounds: BTreeMap<u16, PathBuf>,
+    pub warps: map::Warps,
+    tiles: Option<map::TileIndex>,
     files: BTreeMap<PathBuf, u64>,
     packs: Vec<GraphicPack>,
     cache: VecDeque<((usize, u64), Graphic)>,
@@ -39,7 +47,10 @@ impl Resources {
     pub fn open(root: &Path) -> io::Result<Self> {
         let mut resources = Self::default();
         resources.scan(&root.join("bin"))?;
-        resources.palette = Palette::load(&root.join("bin/pal/palet_00.cgp")).ok();
+        let custom = root.join("palettes");
+        if custom.is_dir() {
+            resources.scan(&custom)?;
+        }
         let maps = root.join("map");
         if maps.is_dir() {
             resources.scan(&maps)?;
@@ -48,6 +59,11 @@ impl Resources {
             let Some(name) = index.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
+            if name.to_ascii_lowercase().ends_with(".cgp") {
+                if let Ok(palette) = Palette::load(index) {
+                    resources.palettes.push((name.to_owned(), palette));
+                }
+            }
             let Some(suffix) = name.strip_prefix("GraphicInfo") else {
                 continue;
             };
@@ -65,7 +81,43 @@ impl Resources {
                 data,
             });
         }
+        resources.select_palette("palet_00.cgp");
+        resources.animations = animation::archives(&resources);
+        resources.maps = map::catalog(&resources, &maps);
+        for id in (101..=118).chain(133..=140).chain(251..=260) {
+            let suffix = if id % 2 == 1 { 'a' } else { 'b' };
+            let file = match id {
+                101..=112 => format!("cgply{:02}{suffix}", (id - 101) / 2),
+                113..=116 => format!("cgply06{suffix}{}", 1 + (id - 113) / 2),
+                117..=118 => format!("cgply07{suffix}"),
+                133..=140 => format!("cgply{:02}{suffix}", 11 + (id - 133) / 2),
+                _ => format!("cgefc{:02}", id - 251),
+            };
+            let path = root.join("bin/se").join(format!("{file}.wav"));
+            if path.is_file() {
+                resources.sounds.insert(id, path);
+            }
+        }
         Ok(resources)
+    }
+
+    pub fn palette_name(&self) -> &str {
+        self.palettes.get(self.active_palette).map_or("None", |p| p.0.as_str())
+    }
+
+    pub fn select_palette(&mut self, name: &str) -> bool {
+        let Some(index) = self.palettes.iter().position(|p| p.0.eq_ignore_ascii_case(name)) else {
+            return false;
+        };
+        self.active_palette = index;
+        true
+    }
+
+    pub fn cycle_palette(&mut self, step: i32) {
+        if !self.palettes.is_empty() {
+            self.active_palette = (self.active_palette as i64 + step as i64)
+                .rem_euclid(self.palettes.len() as i64) as usize;
+        }
     }
 
     fn scan(&mut self, dir: &Path) -> io::Result<()> {
@@ -117,7 +169,7 @@ impl Resources {
             self.cached_bytes += graphic.bytes.len();
             self.cache.push_front((key, graphic));
         }
-        Ok((&self.cache[0].1, hit.is_some(), self.palette.as_ref()))
+        Ok((&self.cache[0].1, hit.is_some(), self.palettes.get(self.active_palette).map(|p| &p.1)))
     }
 }
 

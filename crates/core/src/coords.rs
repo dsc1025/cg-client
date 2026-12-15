@@ -1,7 +1,7 @@
 pub const TILE_WIDTH: f32 = 64.0;
 pub const TILE_HEIGHT: f32 = 48.0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tile {
     pub x: i32,
     pub y: i32,
@@ -24,8 +24,8 @@ impl Tile {
         let x = self.x as f32;
         let y = self.y as f32;
         WorldPoint {
-            x: (x - y) * (TILE_WIDTH * 0.5),
-            y: (x + y) * (TILE_HEIGHT * 0.5),
+            x: (x + y) * (TILE_WIDTH * 0.5),
+            y: (y - x) * (TILE_HEIGHT * 0.5),
         }
     }
 }
@@ -35,8 +35,8 @@ impl WorldPoint {
         let u = self.x / TILE_WIDTH;
         let v = self.y / TILE_HEIGHT;
         Tile {
-            x: (v + u + 0.5).floor() as i32,
-            y: (v - u + 0.5).floor() as i32,
+            x: (u - v + 0.5).floor() as i32,
+            y: (u + v + 0.5).floor() as i32,
         }
     }
 

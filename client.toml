@@ -3,6 +3,16 @@ window_height = 720
 fullscreen = false
 window_resizable = true
 target_fps = 60
+server = "192.168.0.201:19032"
+font_file = 'C:\Windows\Fonts\simhei.ttf'
 show_stats = true
 log_level = "INFO"
 resource_dir = '../CrossGate'
+warp_file = '../cg-server/data/warp.txt'
+
+[audio]
+music_volume = 30
+effect_volume = 60
+muted = false
+title_bgm = 217
+world_bgm = 200

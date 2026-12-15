@@ -12,6 +12,7 @@ pub(super) struct Browser {
     requests: u64,
     status: String,
     preview: Option<((usize, u64), Texture2D)>,
+    embedded: bool,
 }
 
 impl Browser {
@@ -29,6 +30,8 @@ impl Browser {
         }
         self.status = match resources.graphic(self.pack, self.row) {
             Ok((graphic, hit, palette)) => {
+                self.embedded = graphic.bytes[2] >= 2
+                    && graphic.bytes.get(16..20).is_some_and(|p| p != [0, 0, 0, 0]);
                 let key = (self.pack, self.row);
                 if self.preview.as_ref().map(|(id, _)| *id) != Some(key) {
                     self.preview = None;
@@ -59,6 +62,14 @@ impl Browser {
 
     pub fn update(&mut self, input: &FrameInput, resources: &mut Resources) {
         let keys = &input.keys_pressed;
+        if keys.contains(&KeyCode::PageUp) || keys.contains(&KeyCode::PageDown) {
+            resources.cycle_palette(if keys.contains(&KeyCode::PageUp) { -1 } else { 1 });
+            if !self.embedded {
+                self.preview = None;
+            }
+            self.load(resources);
+            return;
+        }
         if keys.contains(&KeyCode::Enter) {
             self.load(resources);
             return;
@@ -101,11 +112,13 @@ impl Browser {
         }
         centered_text(&summary, bottom - 101.0, 20, LIGHTGRAY);
         if let Some(pack) = packs.get(self.pack) {
-            let label = format!("{}    Row {}    ({} records)", pack.name, self.row, pack.count);
+            let mode = if self.embedded { "Embedded" } else { "Global" };
+            let label = format!("{}    Row {}    ({} records)    {}    {}",
+                pack.name, self.row, pack.count, mode, resources.palette_name());
             centered_text(&label, bottom - 75.0, 23, SKYBLUE);
         }
         centered_text(&self.status, bottom - 49.0, 21, WHITE);
-        centered_text("Up / Down: pack    Left / Right: row    Enter: read    C: clear    F7: title", bottom - 17.0, 19, LIGHTGRAY);
+        centered_text("Up/Down: pack   Left/Right: row   PgUp/Dn: palette   Enter: read   C: clear   F7: title", bottom - 17.0, 19, LIGHTGRAY);
     }
 }
 

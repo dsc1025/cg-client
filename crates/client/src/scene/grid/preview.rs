@@ -70,6 +70,7 @@ impl Preview {
             anchor: vec2(0.5, 0.5),
             tint: Color::new(0.0, 0.0, 0.0, 0.4),
             layer: Layer::Shadow,
+            flip: (false, false),
         };
         let alpha = if self.translucent { 0.45 } else { 1.0 };
         let sprites = [
@@ -81,6 +82,7 @@ impl Preview {
                 anchor: vec2(7.5 / 16.0, 1.0),
                 tint: Color::new(1.0, 1.0, 1.0, alpha),
                 layer: Layer::Object,
+                flip: (false, false),
             },
             Sprite {
                 texture: &self.atlas,
@@ -90,6 +92,7 @@ impl Preview {
                 anchor: vec2(0.5, 1.0),
                 tint: WHITE,
                 layer: Layer::Object,
+                flip: (false, false),
             },
             shadow(tree, 60.0),
             shadow(cursor, 36.0),
