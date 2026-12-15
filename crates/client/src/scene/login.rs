@@ -24,6 +24,8 @@ pub struct Login {
     deadline: f64,
     ping: f64,
     pong: f64,
+    last_clock: f64,
+    entered_at: f64,
     player: Option<i32>,
     world: Option<Online>,
 }
@@ -39,6 +41,7 @@ impl Login {
             fields: Default::default(), focus: 0, state: State::Form, server,
             connection: None, message: String::new(), roles: Vec::new(), selected: 0,
             deadline: 0.0, ping: 0.0, pong: 0.0, player: None, world: None,
+            last_clock: 0.0, entered_at: 0.0,
         }
     }
 
@@ -88,6 +91,9 @@ impl Login {
             }
             "hPUd" if self.state == State::Entering => {
                 if code != "successful" { return Err(format!("进入世界失败  {text}")); }
+                connection.send("DE".into())?;
+                self.entered_at = get_time();
+                self.last_clock = self.entered_at;
                 self.wait(State::Loading, "正在加载地图");
             }
             "PudO" => self.player = integer(code),
@@ -151,6 +157,10 @@ impl Login {
             }
         }
         if let Some(world) = &mut self.world {
+            if get_time() - self.last_clock >= 60.0 {
+                connection.send("DE".into())?;
+                self.last_clock = get_time();
+            }
             world.update(dt, input, resources, effects, connection)?;
         } else if self.state == State::Choose {
             let n = self.roles.len();
@@ -194,6 +204,11 @@ impl Login {
             return true;
         }
         if let Err(message) = self.tick(dt, input, resources, effects, audio) {
+            if matches!(self.state, State::Playing | State::Loading) {
+                let now = get_time();
+                log::warn!("World connection ended: {message}; online {:.1}s, last echo {:.1}s ago, last clock queued {:.1}s ago",
+                    now - self.entered_at, now - self.pong, now - self.last_clock);
+            }
             self.connection = None;
             self.world = None;
             self.player = None;

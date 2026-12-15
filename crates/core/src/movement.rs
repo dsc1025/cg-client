@@ -113,7 +113,14 @@ impl Walker {
     }
 
     pub fn update(&mut self, dt: f32) -> bool {
-        let mut remaining = dt.min(0.1) * 5.0;
+        self.advance(dt.min(0.1) * 5.0, false)
+    }
+
+    pub fn update_online(&mut self, dt: f32, interval: f32) -> bool {
+        self.advance(dt.min(0.1) / interval, true)
+    }
+
+    fn advance(&mut self, mut remaining: f32, single_step: bool) -> bool {
         while let Some(next) = self.path.front().copied() {
             let delta = (next.x - self.tile.x, next.y - self.tile.y);
             self.direction = DIRECTIONS.iter().position(|d| *d == delta).unwrap_or(4) as u16;
@@ -128,6 +135,7 @@ impl Walker {
             self.tile = next;
             self.path.pop_front();
             if self.path.is_empty() { return true; }
+            if single_step { break; }
         }
         false
     }

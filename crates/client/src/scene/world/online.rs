@@ -2,6 +2,8 @@ use super::*;
 use crate::{audio::Audio, network::{Connection, integer, number}, render::sprite::Sprite, ui::Ui};
 use std::collections::HashMap;
 
+const WALK_INTERVAL: f64 = 0.250;
+
 struct Entity {
     name: String,
     actor: Option<Actor>,
@@ -16,6 +18,7 @@ pub struct Online {
     actor: Option<Actor>,
     entities: HashMap<i32, Entity>,
     sent: Option<Tile>,
+    next_step_at: f64,
     pending: std::collections::VecDeque<Tile>,
     requested: Tile,
     name: String,
@@ -66,7 +69,7 @@ impl Online {
         };
         let world = Self {
             level, group, sequence, player, actor: actor(resources, image),
-            entities: HashMap::new(), sent: None, pending: Default::default(), requested: pos, name: String::new(),
+            entities: HashMap::new(), sent: None, next_step_at: 0.0, pending: Default::default(), requested: pos, name: String::new(),
             message: "正在加载地块".into(), ready: false, deadline: get_time() + 20.0,
         };
         world.request(pos, connection)?;
@@ -193,7 +196,7 @@ impl Online {
         if self.ready { self.level.control(input, dt, &mut self.message); }
         let walker = self.level.walker.as_mut().ok_or("缺少玩家坐标")?;
         if let Some(next) = walker.next_tile() {
-            if self.sent != Some(next) {
+            if self.sent != Some(next) && get_time() >= self.next_step_at {
                 let delta = (next.x-walker.tile.x, next.y-walker.tile.y);
                 let direction = cg_core::movement::DIRECTIONS
                     .iter().position(|d| *d == delta).ok_or("无效方向")?;
@@ -201,11 +204,13 @@ impl Online {
                 connection.send(format!("zA {} {} {} {}", number(walker.tile.x), number(walker.tile.y),
                     command, number(self.sequence)))?;
                 self.sent = Some(next);
+                self.next_step_at = get_time() + WALK_INTERVAL;
                 if self.pending.len() >= 32 { self.pending.pop_front(); }
                 self.pending.push_back(next);
             }
         }
-        let arrived = walker.update(dt);
+        let arrived = self.sent.is_some() && self.sent == walker.next_tile()
+            && walker.update_online(dt, WALK_INTERVAL as f32);
         let tile = walker.tile;
         if self.sent == Some(tile) { self.sent = None; }
         if let Some(actor) = &mut self.actor { actor.update(walker, dt, effects); }
