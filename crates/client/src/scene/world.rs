@@ -1,5 +1,5 @@
 use cg_core::camera::Camera;
-use cg_core::coords::{ScreenPoint, Tile, TILE_HEIGHT, TILE_WIDTH};
+use cg_core::coords::{ScreenPoint, Tile, WorldPoint, TILE_HEIGHT, TILE_WIDTH};
 use cg_core::movement::Walker;
 use cg_core::resources::{Resources, animation::{Animation, Playback}, map::{Map, Picture}};
 use macroquad::prelude::*;
@@ -10,6 +10,8 @@ use crate::input::FrameInput;
 use crate::render::sprite::{Layer, draw_sprites};
 
 mod online;
+mod battle;
+pub(super) use battle::Battle;
 pub(super) use online::Online;
 
 struct Actor {
@@ -60,6 +62,15 @@ fn viewport() -> ScreenPoint {
 }
 
 impl Level {
+    fn aligned_view(&self) -> ScreenPoint {
+        let view = viewport();
+        let origin = self.camera.project(WorldPoint { x: 0.0, y: 0.0 }, view);
+        ScreenPoint {
+            x: view.x + (origin.x.round() - origin.x),
+            y: view.y + (origin.y.round() - origin.y),
+        }
+    }
+
     fn new(map: Map, destination: Option<Tile>) -> Self {
         let center = Tile { x: map.width / 2, y: map.height / 2 };
         let spawn = map.spawn(destination.unwrap_or(center));
@@ -75,7 +86,7 @@ impl Level {
         self.textures.begin();
         self.visible.clear();
         let view = viewport();
-        let center = self.camera.unproject(view, view);
+        let center = self.camera.unproject(view, self.aligned_view());
         let zoom = self.camera.zoom();
         let span_x = view.x / zoom + self.map.margin.0;
         let span_y = view.y / zoom + self.map.margin.1;
@@ -110,7 +121,7 @@ impl Level {
         }
     }
 
-    fn control(&mut self, input: &FrameInput, dt: f32, message: &mut String) {
+    fn control(&mut self, input: &FrameInput, dt: f32, message: &mut String, ground_input: bool) {
         let mouse = ScreenPoint { x: input.position.0, y: input.position.1 };
         let held = |key| if input.keys_down.contains(&key) { 1.0 } else { 0.0 };
         let direction = vec2(held(KeyCode::D) - held(KeyCode::A), held(KeyCode::S) - held(KeyCode::W));
@@ -132,7 +143,8 @@ impl Level {
             self.follow = true;
         }
         if input.keys_pressed.contains(&KeyCode::Space) { self.follow = true; }
-        self.hover = self.camera.unproject(mouse, viewport()).tile();
+        self.hover = self.camera.unproject(mouse, self.aligned_view()).tile();
+        if !ground_input { return; }
         if let Some(walker) = &mut self.walker {
             if input.right.pressed {
                 walker.stop();
@@ -148,7 +160,7 @@ impl Level {
     }
 
     fn draw(&self, actor: Option<&Actor>, collision: bool, resources: &Resources, online: Option<&Online>) {
-        let view = viewport();
+        let view = self.aligned_view();
         let mut sprites = Vec::with_capacity(self.visible.len() + 1);
         for &(tile, pic, layer) in &self.visible {
             let Some(image) = self.textures.get(pic.key) else { continue };
@@ -214,7 +226,7 @@ impl Level {
     }
 
     fn outline(&self, tile: Tile, color: Color) {
-        let p = self.camera.project(tile.center(), viewport());
+        let p = self.camera.project(tile.center(), self.aligned_view());
         let w = TILE_WIDTH * self.camera.zoom() * 0.5;
         let h = TILE_HEIGHT * self.camera.zoom() * 0.5;
         for dx in [-w, w] {
@@ -286,7 +298,7 @@ impl Viewer {
             res.cycle_palette(1);
             level.textures = Textures::default();
         }
-        level.control(input, dt, &mut self.message);
+        level.control(input, dt, &mut self.message, true);
         if let Some(walker) = &mut level.walker {
             let arrived = walker.update(dt);
             if let Some(actor) = &mut self.actor { actor.update(walker, dt, effects); }
@@ -305,7 +317,7 @@ impl Viewer {
             }
         }
         let mouse = ScreenPoint { x: input.position.0, y: input.position.1 };
-        level.hover = level.camera.unproject(mouse, viewport()).tile();
+        level.hover = level.camera.unproject(mouse, level.aligned_view()).tile();
         level.prepare(res, self.actor.as_ref());
     }
 

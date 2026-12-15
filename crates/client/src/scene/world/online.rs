@@ -1,14 +1,42 @@
 use super::*;
+use super::super::messages::Messages;
 use crate::{audio::Audio, network::{Connection, integer, number}, render::sprite::Sprite, ui::Ui};
 use std::collections::HashMap;
 
 const WALK_INTERVAL: f64 = 0.250;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind { Player, Npc, Pet, Item, Gold }
+
 struct Entity {
+    kind: Kind,
     name: String,
     actor: Option<Actor>,
     picture: Option<Picture>,
     walker: Walker,
+}
+
+impl Entity {
+    fn sprite<'a>(&self, textures: &'a Textures) -> Option<(&'a super::super::assets::ImageEntry, Sprite<'a>)> {
+        let pos = self.walker.position();
+        if let Some(actor) = &self.actor {
+            let clip = &actor.animation.clips[actor.clip];
+            let frame = actor.player.index;
+            let image = textures.get((actor.pack, clip.frames[frame].row as u64))?;
+            Some((image, textures.actor(actor.pack, clip, frame, pos)?))
+        } else {
+            let image = textures.get(self.picture?.key)?;
+            Some((image, image.sprite(pos, Layer::Object)))
+        }
+    }
+
+    fn label(&self) -> &str {
+        if !self.name.is_empty() { return &self.name; }
+        match self.kind {
+            Kind::Player => "玩家", Kind::Npc => "NPC", Kind::Pet => "宠物",
+            Kind::Item => "物品", Kind::Gold => "金币",
+        }
+    }
 }
 
 pub struct Online {
@@ -18,6 +46,8 @@ pub struct Online {
     player: i32,
     actor: Option<Actor>,
     entities: HashMap<i32, Entity>,
+    hovered: Option<i32>,
+    selected: Option<i32>,
     sent: Option<Tile>,
     next_step_at: f64,
     pending: std::collections::VecDeque<Tile>,
@@ -28,7 +58,7 @@ pub struct Online {
     deadline: f64,
 }
 
-fn actor(resources: &Resources, image: u32) -> Option<Actor> {
+pub(super) fn actor(resources: &Resources, image: u32) -> Option<Actor> {
     if image == 0 { return None; }
     resources.animations.iter().find_map(|archive| {
         let animation = archive.load(archive.find(image)?).ok()?;
@@ -70,7 +100,8 @@ impl Online {
         };
         let world = Self {
             level, group, sequence, player, actor: actor(resources, image),
-            entities: HashMap::new(), sent: None, next_step_at: 0.0, pending: Default::default(), requested: pos, name: String::new(),
+            entities: HashMap::new(), hovered: None, selected: None,
+            sent: None, next_step_at: 0.0, pending: Default::default(), requested: pos, name: String::new(),
             message: "正在加载地块".into(), ready: false, deadline: get_time() + 20.0,
         };
         world.request(pos, connection)?;
@@ -178,9 +209,23 @@ impl Online {
                 if image != 0 && animation.is_none() && picture.is_none() {
                     log::warn!("Missing world graphic: object={id} image={image} fields={}", fields.len());
                 }
-                self.entities.insert(id, Entity { name, walker, actor: animation, picture });
+                let kind = match fields.len() {
+                    4 => Kind::Gold,
+                    7 => Kind::Item,
+                    _ if fields[0] == "3" => Kind::Pet,
+                    _ if fields[0] == "1" && fields[6] == "0" => Kind::Npc,
+                    _ => Kind::Player,
+                };
+                self.entities.insert(id, Entity { kind, name, walker, actor: animation, picture });
             },
-            "uSB" => for id in rest.split(',').filter_map(integer) { self.entities.remove(&id); },
+            "uSB" => for id in rest.split(',').filter_map(integer) {
+                self.entities.remove(&id);
+                if self.selected == Some(id) {
+                    self.selected = None;
+                    self.message.clear();
+                }
+                if self.hovered == Some(id) { self.hovered = None; }
+            },
             "NI" => for record in rest.split(',') {
                 let fields: Vec<_> = record.split('|').collect();
                 if fields.len() < 5 { continue; }
@@ -211,10 +256,37 @@ impl Online {
         Ok(())
     }
 
+    pub fn interrupt_walk(&mut self) {
+        if let Some(walker) = &mut self.level.walker { walker.stop(); }
+        self.hovered = None;
+        self.selected = None;
+    }
+
+    pub fn stationary_tile(&self) -> Option<Tile> {
+        let walker = self.level.walker.as_ref()?;
+        (self.ready && walker.next_tile().is_none() && self.sent.is_none()).then_some(walker.tile)
+    }
+
+    pub fn open_dialog(&mut self, rest: &str, messages: &mut Messages) {
+        messages.open(rest, |id| self.entities.get(&id).map_or("对话", Entity::label).to_owned());
+        self.message.clear();
+        self.hovered = None;
+        if let Some(walker) = &mut self.level.walker { walker.stop(); }
+    }
+
     pub fn update(&mut self, dt: f32, input: &FrameInput, resources: &mut Resources,
-                  effects: &mut Effects, connection: &Connection) -> Result<(), String> {
+                  effects: &mut Effects, connection: &Connection, messages: &mut Messages,
+                  panel_input: bool) -> Result<(), String> {
         if !self.ready && get_time() > self.deadline { return Err("地图加载超时".into()); }
-        if self.ready { self.level.control(input, dt, &mut self.message); }
+        let player = self.level.walker.as_ref().ok_or("缺少玩家坐标")?;
+        let exit = self.level.map.cell(player.tile).is_some_and(|cell| cell.exit);
+        let consumed = panel_input || messages.update(input, player.tile, exit, connection);
+        if consumed {
+            self.hovered = None;
+        } else {
+            let ground = self.pointer(input, connection)?;
+            if self.ready { self.level.control(input, dt, &mut self.message, ground); }
+        }
         let walker = self.level.walker.as_mut().ok_or("缺少玩家坐标")?;
         if let Some(next) = walker.next_tile() {
             if self.sent != Some(next) && get_time() >= self.next_step_at {
@@ -236,7 +308,7 @@ impl Online {
         if self.sent == Some(tile) { self.sent = None; }
         if let Some(actor) = &mut self.actor { actor.update(walker, dt, effects); }
         if self.level.follow { self.level.camera.focus(walker.position()); }
-        if (arrived || (walker.destination().is_none() && input.keys_pressed.contains(&KeyCode::Enter)))
+        if (arrived || (!consumed && walker.destination().is_none() && input.keys_pressed.contains(&KeyCode::Enter)))
             && self.level.map.cell(tile).is_some_and(|cell| cell.exit) {
             connection.send(packet("pg", &[10, 0, tile.x, tile.y, 8]))?;
         }
@@ -259,33 +331,108 @@ impl Online {
         Ok(())
     }
 
+    fn pick(&self, mouse: ScreenPoint) -> Option<i32> {
+        let world = self.level.camera.unproject(mouse, self.level.aligned_view());
+        let mut best = None;
+        let mut depth = f32::NEG_INFINITY;
+        for (&id, entity) in &self.entities {
+            let pos = entity.walker.position();
+            if pos.y < depth { continue; }
+            let hit = if let Some((image, sprite)) = entity.sprite(&self.level.textures) {
+                image.hit(&sprite, vec2(world.x - pos.x, world.y - pos.y))
+            } else {
+                world.tile() == entity.walker.tile
+            };
+            if hit {
+                best = Some(id);
+                depth = pos.y;
+            }
+        }
+        best
+    }
+
+    fn pointer(&mut self, input: &FrameInput, connection: &Connection) -> Result<bool, String> {
+        let (x, y) = input.position;
+        if !self.ready || y >= screen_height() - 38.0 || input.middle.down {
+            self.hovered = None;
+            return Ok(false);
+        }
+        self.hovered = self.pick(ScreenPoint { x, y });
+        if !input.left.pressed && !input.right.pressed { return Ok(true); }
+        self.selected = self.hovered;
+        self.message.clear();
+        let Some(id) = self.selected else { return Ok(true) };
+        let target = &self.entities[&id];
+        if !input.right.pressed { return Ok(false); }
+        let Some(walker) = &mut self.level.walker else { return Ok(false) };
+        if walker.destination().is_some() {
+            walker.stop();
+            self.message = "停稳后再右键交互".into();
+            return Ok(false);
+        }
+        if target.kind != Kind::Npc { return Ok(false); }
+        let from = walker.tile;
+        let to = target.walker.destination().unwrap_or(target.walker.tile);
+        let delta = (to.x - from.x, to.y - from.y);
+        let direction = cg_core::movement::DIRECTIONS.iter().position(|&(dx, dy)| {
+            delta == (dx, dy) || delta == (2 * dx, 2 * dy)
+        });
+        let Some(dir) = direction else {
+            self.message = "请靠近 NPC，站在直线或斜线一至两格内".into();
+            return Ok(false);
+        };
+        let (dx, dy) = cg_core::movement::DIRECTIONS[dir];
+        if delta != (dx, dy) && self.entities.values().any(|e| {
+            matches!(e.kind, Kind::Npc | Kind::Pet)
+                && e.walker.tile == (Tile { x: from.x + dx, y: from.y + dy })
+        }) {
+            self.message = "前方有其他对象，请换个位置".into();
+            return Ok(false);
+        }
+        if get_time() >= self.next_step_at {
+            let command = (b'A' + dir as u8) as char;
+            connection.send(format!("zA {} {} {} {}", number(from.x), number(from.y), command, number(self.sequence)))?;
+            walker.direction = dir as u16;
+            self.next_step_at = get_time() + WALK_INTERVAL;
+            self.message = format!("已请求交互  {}", target.label());
+        }
+        Ok(false)
+    }
+
     pub(super) fn add_sprites<'a>(&'a self, sprites: &mut Vec<Sprite<'a>>) {
-        for entity in self.entities.values() {
-            if let Some(actor) = &entity.actor {
-                if let Some(sprite) = self.level.textures.actor(actor.pack, &actor.animation.clips[actor.clip],
-                    actor.player.index, entity.walker.position()) { sprites.push(sprite); }
-            } else if let Some(pic) = entity.picture {
-                if let Some(image) = self.level.textures.get(pic.key) {
-                    sprites.push(image.sprite(entity.walker.position(), Layer::Object));
-                }
+        for (&id, entity) in &self.entities {
+            if let Some((_, mut sprite)) = entity.sprite(&self.level.textures) {
+                if self.hovered == Some(id) { sprite.tint = Color::new(1.0, 1.0, 0.72, 1.0); }
+                sprites.push(sprite);
             }
         }
     }
 
-    pub fn draw(&self, ui: &Ui, resources: &Resources) {
+    pub fn draw(&self, ui: &Ui, resources: &Resources, messages: &Messages) {
         clear_background(Color::from_rgba(20, 26, 36, 255));
         self.level.draw(self.actor.as_ref(), false, resources, Some(self));
-        for entity in self.entities.values() {
-            let p = self.level.camera.project(entity.walker.position(), viewport());
+        let view = self.level.aligned_view();
+        for (&id, entity) in &self.entities {
+            let p = self.level.camera.project(entity.walker.position(), view);
             if p.y > screen_height()-58.0 { continue; }
-            ui.label(&entity.name, p.x - ui.width(&entity.name, 16)*0.5, p.y+18.0, 16, WHITE);
+            let selected = self.selected == Some(id);
+            let hover = self.hovered == Some(id);
+            if selected { self.level.outline(entity.walker.tile, GOLD); }
+            let label = if hover || selected { entity.label() } else { &entity.name };
+            let width = ui.width(label, 16);
+            if selected || hover {
+                draw_rectangle(p.x-width*0.5-5.0, p.y+2.0, width+10.0, 21.0, Color::from_rgba(8, 16, 24, 210));
+            }
+            ui.label(label, p.x-width*0.5, p.y+18.0, 16, if selected { GOLD } else if hover { SKYBLUE } else { WHITE });
         }
         let width = ui.width(&self.name, 22) + 30.0;
         let panel = Color::from_rgba(10, 16, 24, 190);
         draw_rectangle((screen_width()-width)*0.5, 8.0, width, 32.0, panel);
         ui.center(&self.name, 32.0, 22, WHITE);
         draw_rectangle(0.0, screen_height()-38.0, screen_width(), 38.0, panel);
-        ui.center(&self.message, screen_height()-56.0, 18, GOLD);
-        ui.center("左键移动    右键停止    空格跟随    Enter 使用出口    F2 返回标题", screen_height()-12.0, 18, SKYBLUE);
+        if !messages.modal() {
+            ui.center(&self.message, screen_height()-56.0, 18, GOLD);
+        }
+        messages.draw(ui);
     }
 }

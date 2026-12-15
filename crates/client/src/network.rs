@@ -16,7 +16,7 @@ fn decode_text<'a>(bytes: &'a [u8], legacy: &'static Encoding) -> Cow<'a, str> {
 }
 
 pub struct Connection {
-    outgoing: SyncSender<String>,
+    outgoing: SyncSender<Vec<u8>>,
     pub incoming: Receiver<Result<String, String>>,
 }
 
@@ -93,7 +93,121 @@ fn opcode(data: &mut [u8], account: &[u8], password: &[u8], decode: bool) {
     }
 }
 
+fn text_fields(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut fields = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if i == start {
+            let end = i + bytes[i..].iter().position(|&b| b == b'|').unwrap_or(bytes.len()-i);
+            if std::str::from_utf8(&bytes[i..end]).is_ok() {
+                i = end;
+                if i == bytes.len() { break; }
+            }
+        }
+        // GBK and Big5 both allow 0x7c as the second byte of a character.
+        if bytes[i] >= 0x80 {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'|' {
+            fields.push(&bytes[start..i]);
+            start = i+1;
+        }
+        i += 1;
+    }
+    fields.push(&bytes[start..]);
+    fields
+}
+
+fn decode_fields(fields: &[&[u8]], encoding: impl Fn(usize) -> &'static Encoding) -> String {
+    let mut result = String::new();
+    for (i,field) in fields.iter().enumerate() {
+        if i != 0 { result.push('|'); }
+        result.push_str(&decode_text(field,encoding(i)));
+    }
+    result
+}
+
+fn decode_world_record(record: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(record) { return text.to_owned(); }
+    let fields = text_fields(record);
+    let player = fields.len() >= 9 && fields[0] == b"1" && fields[6] != b"0";
+    let pet = fields.len() >= 9 && fields[0] == b"3";
+    decode_fields(&fields, |i| {
+        if (player && matches!(i,8|9)) || (pet && i == 9) { GBK } else { BIG5 }
+    })
+}
+
+fn decode_battle(bytes: &[u8], nicknames: &[Vec<u8>;5]) -> String {
+    let fields = text_fields(bytes);
+    let count = fields.len().saturating_sub(if bytes.ends_with(b"|") { 3 } else { 2 });
+    let Some(width) = [17,12].into_iter().find(|&n| count % n == 0) else {
+        return decode_text(bytes,BIG5).into_owned();
+    };
+    decode_fields(&fields, |i| {
+        if i >= 3 && (i-3)%width == 0 {
+            let flags = fields.get(i+8).and_then(|f| std::str::from_utf8(f).ok())
+                .and_then(|s| u32::from_str_radix(s,16).ok()).unwrap_or(0);
+            if flags & 4 != 0 || (flags & 8 != 0 && nicknames.iter().any(|n| n.as_slice() == fields[i])) {
+                return GBK;
+            }
+        }
+        BIG5
+    })
+}
+
+fn decode_packet<'a>(bytes: &'a [u8], nicknames: &mut [Vec<u8>;5]) -> Cow<'a, str> {
+    if !bytes.starts_with(b"IsSy ") {
+        if let Ok(text) = std::str::from_utf8(bytes) { return Cow::Borrowed(text); }
+    }
+    if let Some(records) = bytes.strip_prefix(b"nsY ") {
+        let mut text = String::from("nsY ");
+        for (i,record) in records.split(|b| *b == b'\t').enumerate() {
+            if i != 0 { text.push('\t'); }
+            text.push_str(&decode_world_record(record));
+        }
+        return Cow::Owned(text);
+    }
+    if bytes.starts_with(b"LYIm C|") { return Cow::Owned(decode_battle(bytes,nicknames)); }
+    if bytes.starts_with(b"rU ") {
+        return Cow::Owned(decode_fields(&text_fields(bytes), |_| BIG5));
+    }
+    if bytes.starts_with(b"IsSy ") || bytes.starts_with(b"aPc ") {
+        let fields = text_fields(bytes);
+        let mask = std::str::from_utf8(fields[0]).ok().and_then(|s| integer(s.rsplit(' ').next()?));
+        if let Some(mask) = mask {
+            let mask = if mask == 1 { u32::MAX } else { mask as u32 };
+            let pet = bytes.starts_with(b"IsSy ");
+            let name = if pet {
+                let slot = std::str::from_utf8(fields[0]).ok()
+                    .and_then(|s| integer(s.split_whitespace().nth(1)?));
+                let trailing = (mask & 0x3000000).count_ones() as usize;
+                let index = fields.len().saturating_sub(2+trailing);
+                if slot == Some(-1) && mask == 0 { *nicknames = Default::default(); }
+                if let Some(n) = slot.and_then(|s| nicknames.get_mut(s as usize)) {
+                    if mask == 0 { n.clear(); }
+                    else if mask & (1 << 23) != 0 { *n = fields[index].to_vec(); }
+                }
+                (mask & (1 << 23) != 0).then_some(index)
+            } else {
+                (mask & (1 << 29) != 0).then_some(1+(mask & 0x1fff_fffe).count_ones() as usize)
+            };
+            return Cow::Owned(decode_fields(&fields, |i| {
+                if Some(i) == name { GBK } else { BIG5 }
+            }));
+        }
+    }
+    let op = bytes.split(|b| *b == b' ').next().unwrap_or_default();
+    match op {
+        b"TeD" | b"BZ" | b"cNE" | b"Rspn" | b"OBee" | b"LYIm" | b"Gn" | b"jv" =>
+            decode_text(bytes,BIG5),
+        _ => decode_text(bytes,GBK),
+    }
+}
+
 struct Wire {
+    nicknames: [Vec<u8>;5],
     account: Vec<u8>,
     password: Vec<u8>,
     tx: [u8; 16],
@@ -130,21 +244,7 @@ impl Wire {
         self.rx[..n].copy_from_slice(&data[..n]);
         opcode(&mut data[..used], &self.account, &self.password, true);
         let bytes = &data[..used-1];
-        let raw = if bytes.starts_with(b"TeD ") {
-            decode_text(bytes, BIG5)
-        } else if let Some(records) = bytes.strip_prefix(b"nsY ") {
-            let mut text = String::from("nsY ");
-            for (i, record) in records.split(|b| *b == b'\t').enumerate() {
-                if i != 0 { text.push('\t'); }
-                let npc = record.starts_with(b"1|")
-                    && record.split(|b| *b == b'|').nth(6) == Some(b"0".as_slice());
-                let encoding = if npc { BIG5 } else { GBK };
-                text.push_str(&decode_text(record, encoding));
-            }
-            Cow::Owned(text)
-        } else {
-            decode_text(bytes, GBK)
-        };
+        let raw = decode_packet(bytes.strip_suffix(b" ").unwrap_or(bytes), &mut self.nicknames);
         let mut result = String::new();
         let mut chars = raw.chars();
         while let Some(c) = chars.next() {
@@ -152,7 +252,7 @@ impl Wire {
                 match chars.next() { Some('S') => ' ', Some('n') => '\n', Some('r') => '\r', _ => '\\' }
             } else { c });
         }
-        Ok(result.strip_suffix(' ').unwrap_or(&result).to_owned())
+        Ok(result)
     }
 }
 
@@ -166,13 +266,14 @@ impl Connection {
             Ok(bytes.into_owned())
         }
         let mut wire = Wire {
+            nicknames: Default::default(),
             account: field(user, 31, "账号")?, password: field(pass, 15, "密码")?,
             tx: [0xba,0x42,0x5d,0x13,0x98,0xbf,0x47,0x39,0x85,0x04,0x1a,0x0f,0x5e,0x4c,0x9f,0x25],
             rx: [0xa7,0x8b,0x76,0x1b,0xf9,0x7e,0x95,0x25,0xb8,0xbf,0xb1,0x0f,0x46,0xea,0x39,0x30],
         };
         let escape = |s: &str| s.replace('\\', "\\\\");
         let auth = format!("JFVf {} {} {} 1.0-3.7", escape(user), escape(pass), escape(user));
-        let (outgoing, commands) = mpsc::sync_channel::<String>(64);
+        let (outgoing, commands) = mpsc::sync_channel::<Vec<u8>>(64);
         let (events, incoming) = mpsc::sync_channel(256);
         std::thread::Builder::new().name("cg-network".into()).spawn(move || {
             let run = || -> Result<(), String> {
@@ -187,7 +288,7 @@ impl Connection {
                 let mut initial = Some(auth);
                 loop {
                     match commands.try_recv() {
-                        Ok(line) => wire.send(&mut stream, line.into_bytes(), false)?,
+                        Ok(line) => wire.send(&mut stream, line, false)?,
                         Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                         Err(mpsc::TryRecvError::Empty) => {}
                     }
@@ -216,6 +317,22 @@ impl Connection {
     }
 
     pub fn send(&self, line: String) -> Result<(), String> {
+        self.queue(line.into_bytes())
+    }
+
+    pub fn chat(&self, x: i32, y: i32, text: &str) -> Result<(), String> {
+        let payload = format!("P|{}", text.replace('\\', "\\y").replace('|', "\\z").replace(',', "\\c"));
+        let (bytes, _, invalid) = GBK.encode(&payload);
+        if invalid || payload.contains('€') || text.chars().any(char::is_control) {
+            return Err("文字含旧服务器不支持的字符".into());
+        }
+        if bytes.len() > 256 { return Err("消息过长，请分条发送".into()); }
+        let field = payload.replace('\\', "\\\\").replace(' ', "\\S");
+        let line = format!("uSr {} {} {field} 0 3 0", number(x), number(y));
+        self.queue(GBK.encode(&line).0.into_owned())
+    }
+
+    fn queue(&self, line: Vec<u8>) -> Result<(), String> {
         self.outgoing.try_send(line).map_err(|_| "网络发送队列不可用".into())
     }
 }

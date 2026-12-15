@@ -3,6 +3,11 @@ mod assets;
 mod audio_browser;
 mod browser;
 mod grid;
+mod bag;
+mod messages;
+mod pets;
+mod skills;
+mod status;
 mod login;
 mod world;
 
@@ -12,6 +17,23 @@ use macroquad::prelude::*;
 use crate::input::FrameInput;
 use crate::audio::Audio;
 use crate::config::AudioConfig;
+
+fn menu_slot(index: usize) -> Rect {
+    let step = ((screen_width()-8.0)/6.0).min(88.0);
+    Rect::new(8.0+index as f32*step,screen_height()-36.0,step-8.0,34.0)
+}
+
+fn draw_menu(ui: &crate::ui::Ui) {
+    for (i,label) in ["状态","技能","物品","宠物","名片","图鉴"].iter().enumerate() {
+        let rect = menu_slot(i);
+        if i < 4 {
+            ui.button(rect,label,false);
+        } else {
+            draw_rectangle(rect.x,rect.y,rect.w,rect.h,Color::from_rgba(38,49,65,255));
+            ui.label(label,rect.x+(rect.w-ui.width(label,21))*0.5,rect.y+24.0,21,GRAY);
+        }
+    }
+}
 
 pub struct SceneManager {
     current: Scene,
@@ -45,11 +67,15 @@ impl SceneManager {
         self.quit_after_save && matches!(self.current, Scene::Title { .. })
     }
 
+    pub fn modal(&self) -> bool {
+        matches!(&self.current, Scene::Login(form) if form.modal())
+    }
+
     pub fn update(&mut self, delta: f32, input: &FrameInput) {
         if matches!(&self.current, Scene::Login(form) if form.editing()) {
             self.quit_after_save = false;
         }
-        if input.keys_pressed.contains(&KeyCode::M) && !matches!(&self.current, Scene::Login(form) if form.editing()) {
+        if input.keys_pressed.contains(&KeyCode::M) && !self.modal() && !matches!(&self.current, Scene::Login(form) if form.editing()) {
             self.audio.toggle_mute();
         }
         if let Some(next) = self.current.update(delta, input, &mut self.resources, &mut self.effects, &mut self.audio, &self.server) {

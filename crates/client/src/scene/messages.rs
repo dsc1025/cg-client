@@ -1,0 +1,279 @@
+use std::collections::VecDeque;
+use macroquad::{miniquad::window, prelude::*};
+use cg_core::coords::Tile;
+use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, Edit, clicked}};
+
+const CHANNELS: [(&str, &str); 5] = [
+    ("附近", ""), ("家族", "/G "), ("职业", "/J "), ("新手", "/N "), ("私聊", "/W "),
+];
+const BUTTONS: [(i32, &str); 6] = [(16,"上一页"), (32,"下一页"), (4,"是"), (8,"否"), (1,"确定"), (2,"取消")];
+
+fn lines(text: &str, width: usize) -> Vec<String> {
+    let mut output = Vec::new();
+    for line in text.split('\n') {
+        let mut part = String::new();
+        let mut used = 0;
+        for c in line.chars() {
+            let size = if c.is_ascii() { 1 } else { 2 };
+            if used + size > width {
+                output.push(std::mem::take(&mut part));
+                used = 0;
+            }
+            used += size;
+            part.push(c);
+        }
+        output.push(part);
+    }
+    output
+}
+
+struct Dialog {
+    title: String,
+    body: String,
+    sequence: i32,
+    object: i32,
+    buttons: Vec<(i32, String)>,
+    options: Vec<String>,
+    scroll: usize,
+    just_opened: bool,
+}
+
+impl Dialog {
+    fn parse(rest: &str, name: impl FnOnce(i32) -> String) -> Option<Self> {
+        let mut fields = rest.splitn(5, ' ');
+        let kind = integer(fields.next()?)?;
+        let mask = integer(fields.next()?)?;
+        let sequence = integer(fields.next()?)?;
+        let object = integer(fields.next()?)?;
+        let mut body = fields.next()?.replace("\\n", "\n").replace('\r', "");
+        let mut title = name(object);
+        let mut buttons = Vec::new();
+        let mut options = Vec::new();
+        if matches!(kind, 0 | 2) {
+            for (bit, label) in BUTTONS {
+                if mask & bit != 0 { buttons.push((bit, label.to_owned())); }
+            }
+            if kind == 2 {
+                if let Some((header, content)) = body.split_once('\n') {
+                    if let Ok(n) = header.trim().parse::<usize>() {
+                        let rows: Vec<_> = content.split('\n').collect();
+                        if n < rows.len() {
+                            options = rows[n..].iter().map(|s| s.trim()).filter(|s| !s.is_empty())
+                                .take(8).map(str::to_owned).collect();
+                            body = rows[..n].join("\n");
+                        }
+                    }
+                }
+            }
+        } else if kind == 5 && sequence == 333 {
+            let parts: Vec<_> = body.split('|').collect();
+            if parts.len() >= 4 {
+                title = parts[1].to_owned();
+                options.push("购买".into());
+                options.push("出售".into());
+                body = parts[2].to_owned();
+            }
+        } else {
+            body = "该专用窗口尚未接入。".into();
+            if matches!(sequence, 334 | 335) { buttons.push((2, "返回".into())); }
+        }
+        if buttons.is_empty() { buttons.push((-1, "关闭".into())); }
+        Some(Self { title, body, sequence, object, buttons, options, scroll: 0, just_opened: true })
+    }
+
+    fn panel(&self) -> Rect {
+        let w = (screen_width()-32.0).clamp(280.0, 620.0);
+        let h = (screen_height()-32.0).clamp(270.0, 410.0);
+        Rect::new((screen_width()-w)*0.5, (screen_height()-h)*0.5, w, h)
+    }
+
+    fn button(&self, i: usize) -> Rect {
+        let p = self.panel();
+        let step = ((p.w-24.0)/self.buttons.len() as f32).min(118.0);
+        Rect::new(p.x+p.w*0.5+step*(i as f32-self.buttons.len() as f32*0.5)+3.0, p.y+p.h-52.0, step-6.0, 38.0)
+    }
+
+    fn choice(&self, i: usize) -> Rect {
+        let p = self.panel();
+        let w = (p.w-32.0)*0.5;
+        Rect::new(p.x+16.0+(i%2) as f32*w, p.y+p.h-60.0-(self.options.len().div_ceil(2)-i/2) as f32*38.0, w-5.0, 34.0)
+    }
+
+    fn body_lines(&self) -> (Vec<String>, usize) {
+        let p = self.panel();
+        let height = p.h-126.0-self.options.len().div_ceil(2) as f32*38.0;
+        (lines(self.body.trim(), ((p.w-54.0)/11.0) as usize), (height/25.0).max(1.0) as usize)
+    }
+
+    fn update(&mut self, input: &FrameInput) -> Option<(i32, usize)> {
+        if std::mem::take(&mut self.just_opened) { return None; }
+        let key = |k| input.keys_pressed.contains(&k);
+        let (rows, count) = self.body_lines();
+        let max = rows.len().saturating_sub(count);
+        if input.wheel.1 < 0.0 || key(KeyCode::Down) { self.scroll += 1; }
+        if input.wheel.1 > 0.0 || key(KeyCode::Up) { self.scroll = self.scroll.saturating_sub(1); }
+        self.scroll = self.scroll.min(max);
+        if key(KeyCode::Escape) {
+            return Some((if self.buttons.iter().any(|b| b.0 == 2) { 2 } else { -1 }, 0));
+        }
+        for i in 0..self.options.len() {
+            if clicked(input, self.choice(i)) { return Some((0, i+1)); }
+        }
+        for (i, (bit, _)) in self.buttons.iter().enumerate() {
+            if clicked(input, self.button(i)) || (key(KeyCode::Enter) && self.options.is_empty()
+                && matches!(*bit, 1 | 32 | -1)) { return Some((*bit, 0)); }
+        }
+        None
+    }
+
+    fn draw(&self, ui: &Ui) {
+        let p = self.panel();
+        draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0,0.0,0.0,0.36));
+        draw_rectangle(p.x,p.y,p.w,p.h,Color::from_rgba(18,30,45,248));
+        draw_rectangle_lines(p.x,p.y,p.w,p.h,2.0,SKYBLUE);
+        ui.label(&self.title,p.x+23.0,p.y+34.0,24,GOLD);
+        let (rows, count) = self.body_lines();
+        if rows.len() > count { ui.label("滚轮翻阅",p.x+p.w-100.0,p.y+33.0,17,LIGHTGRAY); }
+        for (i, line) in rows.iter().skip(self.scroll).take(count).enumerate() {
+            ui.label(line,p.x+24.0,p.y+68.0+i as f32*25.0,20,WHITE);
+        }
+        for (i, option) in self.options.iter().enumerate() {
+            ui.button(self.choice(i), &format!("{}. {}", i+1, option), false);
+        }
+        for (i, (bit, label)) in self.buttons.iter().enumerate() {
+            ui.button(self.button(i), label, matches!(*bit,1|32));
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Messages {
+    dialog: Option<Dialog>,
+    history: VecDeque<(String, Color)>,
+    edit: Edit,
+    channel: usize,
+    active: bool,
+    scroll: usize,
+    error: String,
+    last: f64,
+}
+
+impl Messages {
+    pub fn modal(&self) -> bool { self.active || self.dialog.is_some() }
+
+    pub fn change_map(&mut self) {
+        self.dialog = None;
+        self.focus(false);
+    }
+
+    fn focus(&mut self, active: bool) {
+        self.active = active;
+        self.error.clear();
+        window::set_ime_enabled(active);
+    }
+
+    pub fn open(&mut self, rest: &str, name: impl FnOnce(i32) -> String) {
+        if let Some(dialog) = Dialog::parse(rest, name) {
+            self.focus(false);
+            self.dialog = Some(dialog);
+        }
+    }
+
+    pub fn receive(&mut self, rest: &str) {
+        let mut fields = rest.rsplitn(3, ' ');
+        let Some(_mode) = fields.next().and_then(integer) else { return };
+        let Some(color) = fields.next().and_then(integer) else { return };
+        let Some((id, payload)) = fields.next().and_then(|s| s.split_once(' ')) else { return };
+        let text = payload.strip_prefix("P|").or_else(|| payload.strip_prefix("S|"))
+            .or_else(|| payload.strip_prefix("D|")).unwrap_or(payload)
+            .replace("\\n", "\n").replace("\\c", ",").replace("\\z", "|").replace("\\y", "\\");
+        let tint = match color {
+            1 => GREEN, 2 => SKYBLUE, 3 => PINK, 4 => GOLD, 5 => ORANGE,
+            _ if id == "-1" => GOLD, _ => WHITE,
+        };
+        if self.history.len() == 100 { self.history.pop_front(); }
+        self.history.push_back((text, tint));
+        self.last = get_time();
+    }
+
+    fn toggle() -> Rect { Rect::new(8.0, screen_height()-36.0, 72.0, 34.0) }
+    fn channel_rect() -> Rect { Rect::new(8.0, screen_height()-84.0, 82.0, 42.0) }
+    fn send_rect() -> Rect { Rect::new(screen_width()-90.0, screen_height()-84.0, 82.0, 42.0) }
+
+    pub fn update(&mut self, input: &FrameInput, tile: Tile, exit: bool, connection: &Connection) -> bool {
+        let key = |k| input.keys_pressed.contains(&k);
+        if let Some(dialog) = &mut self.dialog {
+            if let Some((button, option)) = dialog.update(input) {
+                if button >= 0 {
+                    let mut line = format!("xD {} {} {} {} {}", number(tile.x), number(tile.y),
+                        number(dialog.sequence), number(dialog.object), number(button));
+                    if option != 0 { line.push_str(&format!(" {option}")); }
+                    if let Err(error) = connection.send(line) { self.error = error; return true; }
+                }
+                self.dialog = None;
+                self.error.clear();
+            }
+            return true;
+        }
+        if (self.active && clicked(input, Self::toggle())) || (!self.active && key(KeyCode::Enter) && !exit) {
+            self.focus(!self.active);
+            self.scroll = 0;
+            return true;
+        }
+        if !self.active { return false; }
+        if key(KeyCode::Escape) { self.focus(false); return true; }
+        if key(KeyCode::Tab) || clicked(input, Self::channel_rect()) {
+            self.channel = (self.channel+1)%CHANNELS.len();
+        }
+        if input.wheel.1 > 0.0 { self.scroll = (self.scroll+1).min(self.history.len().saturating_sub(1)); }
+        if input.wheel.1 < 0.0 { self.scroll = self.scroll.saturating_sub(1); }
+        self.edit.update(input, 254);
+        if (key(KeyCode::Enter) && input.text.is_empty()) || clicked(input, Self::send_rect()) {
+            let text = self.edit.value.trim();
+            if !text.is_empty() {
+                if self.channel == 4 && !text.contains(' ') {
+                    self.error = "私聊请输入角色名、空格和消息".into();
+                    return true;
+                }
+                let body = format!("{}{text}", CHANNELS[self.channel].1);
+                if let Err(e) = connection.chat(tile.x, tile.y, &body) { self.error = e; return true; }
+            }
+            self.edit = Edit::default();
+            self.scroll = 0;
+            self.focus(false);
+        }
+        true
+    }
+
+    pub fn draw(&self, ui: &Ui) {
+        let bottom = screen_height();
+        if self.active { ui.button(Self::toggle(), "聊天", true); }
+        if self.active || (!self.history.is_empty() && get_time()-self.last < 12.0) {
+            let width = (screen_width()-16.0).min(610.0);
+            let end = bottom - if self.active { 90.0 } else { 44.0 };
+            let count = if self.active { 8 } else { 4 };
+            let mut y = end;
+            for (text,color) in self.history.iter().rev().skip(self.scroll).take(count) {
+                for line in lines(text, (width/10.0) as usize).iter().rev() {
+                    if y <= end-count as f32*22.0 { break; }
+                    y -= 22.0;
+                    draw_rectangle(8.0,y,width,22.0,Color::from_rgba(8,15,26,196));
+                    ui.label(line,14.0,y+17.0,17,*color);
+                }
+            }
+        }
+        if self.active {
+            ui.button(Self::channel_rect(), CHANNELS[self.channel].0, true);
+            ui.button(Self::send_rect(),"发送",true);
+            self.edit.draw(ui,Rect::new(94.0,bottom-84.0,(screen_width()-188.0).max(40.0),42.0),true,false);
+            let hint = match self.channel {
+                2 => "职业频道每条消耗 1 金币    Tab 切换频道    Enter 发送    Esc 收起",
+                4 => "私聊格式  角色名 消息    Tab 切换频道    Enter 发送    Esc 收起",
+                _ => "Tab 切换频道    Enter 发送    Esc 收起    滚轮查看记录",
+            };
+            ui.center(hint,bottom-12.0,18,if self.channel == 2 { GOLD } else { SKYBLUE });
+        }
+        if let Some(dialog) = &self.dialog { dialog.draw(ui); }
+        if !self.error.is_empty() { ui.center(&self.error, bottom-98.0,19,ORANGE); }
+    }
+}

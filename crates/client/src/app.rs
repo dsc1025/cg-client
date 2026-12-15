@@ -36,7 +36,7 @@ pub async fn run(config: Config) {
 
     while client.state() == State::Running {
         input.poll();
-        match input.action() {
+        match input.action(scenes.modal()) {
             Some(Action::Quit) => {
                 if scenes.request_quit() {
                     client.stop();

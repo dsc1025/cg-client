@@ -12,10 +12,25 @@ pub type Key = (usize, u64);
 pub struct ImageEntry {
     pub texture: Texture2D,
     pub offset: Vec2,
+    opaque: Vec<u8>,
     last_used: u64,
 }
 
 impl ImageEntry {
+    pub fn hit(&self, sprite: &Sprite<'_>, local: Vec2) -> bool {
+        let point = local + sprite.anchor * sprite.size;
+        if point.x < 0.0 || point.y < 0.0 || point.x >= sprite.size.x || point.y >= sprite.size.y {
+            return false;
+        }
+        let width = sprite.size.x as usize;
+        let mut x = point.x as usize;
+        let mut y = point.y as usize;
+        if sprite.flip.0 { x = width - 1 - x; }
+        if sprite.flip.1 { y = sprite.size.y as usize - 1 - y; }
+        let i = y * width + x;
+        self.opaque[i / 8] & (1 << (i % 8)) != 0
+    }
+
     pub fn sprite(&self, position: WorldPoint, layer: Layer) -> Sprite<'_> {
         let size = self.texture.size();
         Sprite {
@@ -45,7 +60,7 @@ impl Textures {
             self.entries.retain(|_, entry| {
                 let Some(image) = entry else { return false };
                 if image.last_used + 1 >= self.tick { return true; }
-                self.bytes -= image.texture.width() as usize * image.texture.height() as usize * 4;
+                self.bytes -= image.texture.width() as usize * image.texture.height() as usize * 4 + image.opaque.len();
                 false
             });
         }
@@ -57,11 +72,17 @@ impl Textures {
             return;
         }
         let image = match resources.graphic(key.0, key.1) {
-            Ok((graphic, _, palette)) => match texture::upload(graphic, palette) {
-                Ok(texture) => {
-                    self.bytes += graphic.size.0 as usize * graphic.size.1 as usize * 4;
+            Ok((graphic, _, palette)) => match graphic.rgba(palette) {
+                Ok(rgba) => {
+                    let texture = texture::upload_rgba(graphic.size, &rgba);
+                    let mut opaque = vec![0u8; rgba.len().div_ceil(32)];
+                    for (i, pixel) in rgba.chunks_exact(4).enumerate() {
+                        if pixel[3] != 0 { opaque[i / 8] |= 1 << (i % 8); }
+                    }
+                    self.bytes += rgba.len() + opaque.len();
                     Some(ImageEntry {
                         texture,
+                        opaque,
                         offset: vec2(graphic.anchor.0 as f32, graphic.anchor.1 as f32),
                         last_used: self.tick,
                     })
