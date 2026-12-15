@@ -1,0 +1,32 @@
+mod app;
+mod config;
+mod input;
+mod logging;
+mod render;
+mod scene;
+mod timing;
+
+use macroquad::prelude::Conf;
+
+fn main() {
+    logging::init();
+    let config = config::Config::load();
+    log::set_max_level(config.log_level.to_level_filter());
+    log::info!(
+        "Starting CG Client {} ({}x{}, fullscreen={}, target_fps={})",
+        env!("CARGO_PKG_VERSION"),
+        config.window_width,
+        config.window_height,
+        config.fullscreen,
+        config.target_fps
+    );
+    let window = Conf {
+        window_title: "CG Client".to_owned(),
+        window_width: config.window_width,
+        window_height: config.window_height,
+        fullscreen: config.fullscreen,
+        window_resizable: config.window_resizable,
+        ..Default::default()
+    };
+    macroquad::Window::from_config(window, app::run(config));
+}

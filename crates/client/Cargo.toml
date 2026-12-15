@@ -1,0 +1,12 @@
+[package]
+name = "cg-client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cg-core = { path = "../core" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+log = { version = "0.4", features = ["serde"] }
+macroquad = "0.4.16"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
