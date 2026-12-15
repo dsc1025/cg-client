@@ -9,7 +9,10 @@ mod pets;
 mod skills;
 mod status;
 mod login;
+mod transition;
 mod world;
+
+use transition::{Screen, Transition};
 
 use cg_core::resources::Resources;
 use macroquad::prelude::*;
@@ -37,6 +40,7 @@ fn draw_menu(ui: &crate::ui::Ui) {
 
 pub struct SceneManager {
     current: Scene,
+    transition: Transition,
     resources: Resources,
     effects: assets::Effects,
     audio: Audio,
@@ -52,7 +56,7 @@ impl SceneManager {
         let mut audio = Audio::new(root, config);
         audio.select_scene(audio.config.title_bgm);
         current.enter();
-        Self { current, resources, effects: assets::Effects::default(), audio, server, ui, quit_after_save: false }
+        Self { current, transition: Transition::default(), resources, effects: assets::Effects::default(), audio, server, ui, quit_after_save: false }
     }
 
     pub fn request_quit(&mut self) -> bool {
@@ -68,10 +72,13 @@ impl SceneManager {
     }
 
     pub fn modal(&self) -> bool {
-        matches!(&self.current, Scene::Login(form) if form.modal())
+        self.transition.active() || matches!(&self.current, Scene::Login(form) if form.modal())
     }
 
     pub fn update(&mut self, delta: f32, input: &FrameInput) {
+        let previous = self.current.screen();
+        let idle = FrameInput::default();
+        let input = if self.transition.active() { &idle } else { input };
         if matches!(&self.current, Scene::Login(form) if form.editing()) {
             self.quit_after_save = false;
         }
@@ -93,6 +100,8 @@ impl SceneManager {
             self.current = next;
             self.current.enter();
         }
+        let ready = !matches!(&self.current, Scene::Login(form) if !form.ready());
+        self.transition.update(previous, self.current.screen(), delta, ready);
     }
 
     pub async fn play_audio(&mut self) {
@@ -104,8 +113,8 @@ impl SceneManager {
         }
     }
 
-    pub fn draw(&self) {
-        self.current.draw(&self.resources, &self.audio, &self.ui);
+    pub fn draw(&mut self) {
+        self.transition.draw(|| self.current.draw(&self.resources, &self.audio, &self.ui));
         if self.audio.config.muted {
             draw_text("Muted [M]", screen_width() - 112.0, 28.0, 22.0, GOLD);
         }
@@ -128,6 +137,14 @@ enum Scene {
 }
 
 impl Scene {
+    fn screen(&self) -> Screen {
+        match self {
+            Self::Login(form) => form.screen(),
+            Self::World(viewer) => Screen::Offline(viewer.index()),
+            _ => Screen::Scene(self.name()),
+        }
+    }
+
     fn name(&self) -> &'static str {
         match self {
             Self::Title { .. } => "Title",
@@ -217,7 +234,7 @@ impl Scene {
         match self {
             Self::Title { elapsed } => {
                 clear_background(Color::from_rgba(20, 26, 36, 255));
-                centered_text("CG Client", center, 52, WHITE);
+                ui.title("CROSSGATE", center, 52, WHITE);
                 let alpha = 0.8 + 0.2 * (elapsed * 3.0).cos();
                 ui.center("Enter  -  账号登录", center + 46.0, 24, Color::new(0.5, 0.85, 1.0, alpha));
                 centered_text("F4  -  Grid", center + 78.0, 22, LIGHTGRAY);

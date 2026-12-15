@@ -262,6 +262,8 @@ impl Online {
         self.selected = None;
     }
 
+    pub fn ready(&self) -> bool { self.ready }
+
     pub fn stationary_tile(&self) -> Option<Tile> {
         let walker = self.level.walker.as_ref()?;
         (self.ready && walker.next_tile().is_none() && self.sent.is_none()).then_some(walker.tile)

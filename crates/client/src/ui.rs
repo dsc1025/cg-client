@@ -4,18 +4,33 @@ use crate::input::FrameInput;
 
 pub struct Ui {
     font: Option<Font>,
+    title_font: Option<Font>,
 }
 
 impl Ui {
     pub fn new(path: Option<&std::path::Path>) -> Self {
         let font = path.into_iter().chain([
-            std::path::Path::new("C:/Windows/Fonts/simhei.ttf"),
             std::path::Path::new("C:/Windows/Fonts/msyh.ttc"),
+            std::path::Path::new("C:/Windows/Fonts/simhei.ttf"),
             std::path::Path::new("/System/Library/Fonts/PingFang.ttc"),
             std::path::Path::new("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
         ]).find_map(|p| load_ttf_font_from_bytes(&std::fs::read(p).ok()?).ok());
-        if font.is_none() { log::warn!("No Chinese font found, configure font_file"); }
-        Self { font }
+        if let Some(font) = &font {
+            macroquad::text::set_default_font(font.clone());
+        } else {
+            log::warn!("No Chinese font found, configure font_file");
+        }
+        let title_font = std::fs::read("C:/Windows/Fonts/georgiab.ttf").ok()
+            .and_then(|bytes| load_ttf_font_from_bytes(&bytes).ok());
+        Self { font, title_font }
+    }
+
+    pub fn title(&self, text: &str, y: f32, size: u16, color: Color) {
+        let font = self.title_font.as_ref().or(self.font.as_ref());
+        let width = measure_text(text, font, size, 1.0).width;
+        draw_text_ex(text, (screen_width() - width) * 0.5, y, TextParams {
+            font, font_size: size, color, ..Default::default()
+        });
     }
 
     pub fn width(&self, text: &str, size: u16) -> f32 {

@@ -28,6 +28,7 @@ pub struct Login {
     entered_at: f64,
     player: Option<i32>,
     world: Option<Online>,
+    map_revision: usize,
     messages: Messages,
     status: Status,
     bag: Bag,
@@ -47,6 +48,7 @@ impl Login {
             fields: Default::default(), focus: 0, state: State::Form, server,
             connection: None, message: String::new(), roles: Vec::new(), selected: 0,
             deadline: 0.0, ping: 0.0, pong: 0.0, player: None, world: None,
+            map_revision: 0,
             last_clock: 0.0, entered_at: 0.0,
             messages: Messages::default(),
             status: Status::default(),
@@ -58,6 +60,20 @@ impl Login {
     }
 
     pub fn editing(&self) -> bool { self.state == State::Form }
+
+    pub(super) fn screen(&self) -> super::Screen {
+        use super::Screen;
+        if self.battle.active && self.world.is_some() { return Screen::Battle; }
+        if self.world.is_some() { return Screen::Map(self.map_revision); }
+        match self.state {
+            State::Choose | State::Entering | State::Loading => Screen::Roles,
+            _ => Screen::Scene("Login"),
+        }
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.battle.active || self.world.as_ref().is_none_or(Online::ready)
+    }
 
     pub fn modal(&self) -> bool {
         self.messages.modal() || self.status.open || self.bag.open || self.skills.open ||
@@ -157,7 +173,9 @@ impl Login {
                 self.status.hide();
                 self.bag.hide();
                 self.skills.hide();
-                self.world = Some(Online::new(rest, self.player.ok_or("缺少玩家编号")?, image, resources, audio, connection)?);
+                let next = Online::new(rest, self.player.ok_or("缺少玩家编号")?, image, resources, audio, connection)?;
+                self.world = Some(next);
+                self.map_revision = self.map_revision.wrapping_add(1);
                 self.state = State::Playing;
                 self.message.clear();
             }
@@ -193,6 +211,7 @@ impl Login {
             self.focus = focus;
             return Ok(());
         }
+        let revision = self.map_revision;
         for _ in 0..128 {
             match self.connection.as_ref().ok_or("连接已关闭")?.incoming.try_recv() {
                 Ok(line) => {
@@ -223,7 +242,9 @@ impl Login {
             if self.battle.active {
                 return self.battle.update(input,connection,&self.skills,&self.pets,resources,dt,effects);
             }
-            let panel_input = if self.messages.modal() {
+            let panel_input = if revision != self.map_revision || !world.ready() {
+                true
+            } else if self.messages.modal() {
                 false
             } else {
                 (!self.pets.open && !self.skills.open && !self.bag.open && self.status.update(input, connection)) ||
@@ -305,7 +326,9 @@ impl Login {
             }
             world.draw(ui, resources, &self.messages);
             if !self.messages.modal() && self.state == State::Playing {
-                if !self.modal() { super::draw_menu(ui); }
+                if !self.status.open && !self.skills.open && !self.bag.open && !self.pets.open {
+                    super::draw_menu(ui);
+                }
                 if !self.pets.open && !self.skills.open && !self.bag.open { self.status.draw(ui); }
                 if !self.pets.open && !self.skills.open && !self.status.open { self.bag.draw(ui); }
                 if self.skills.open { self.skills.draw(ui, &self.bag, self.status.mp()); }

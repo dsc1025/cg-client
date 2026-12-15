@@ -246,6 +246,8 @@ pub struct Viewer {
 }
 
 impl Viewer {
+    pub(super) fn index(&self) -> usize { self.index }
+
     pub fn new(resources: &mut Resources) -> Self {
         let mut viewer = Self {
             index: 0, level: None, actor: Actor::load(resources),

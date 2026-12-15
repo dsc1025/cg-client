@@ -24,7 +24,7 @@ fn main() {
         config.target_fps
     );
     let window = Conf {
-        window_title: "CG Client".to_owned(),
+        window_title: "CROSSGATE".to_owned(),
         window_width: config.window_width,
         window_height: config.window_height,
         fullscreen: config.fullscreen,
