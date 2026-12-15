@@ -1,4 +1,5 @@
 use macroquad::prelude::*;
+use crate::ui::WindowFrame;
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, clicked}};
 
 #[derive(Clone, Default)]
@@ -39,6 +40,7 @@ impl Pet {
 
 #[derive(Default)]
 pub struct Pets {
+    frame: WindowFrame,
     slots: [Option<Pet>; 5],
     selected: usize,
     pub open: bool,
@@ -57,9 +59,8 @@ fn panel() -> Rect {
 }
 fn row(p: Rect, i: usize) -> Rect { Rect::new(p.x+16.0,p.y+65.0+i as f32*58.0,190.0,50.0) }
 fn state(p: Rect, i: usize) -> Rect { Rect::new(p.x+16.0+i as f32*92.0,p.y+382.0,84.0,38.0) }
-fn close(p: Rect) -> Rect { Rect::new(p.x+p.w-78.0,p.y+12.0,62.0,34.0) }
-fn details(p: Rect) -> Rect { Rect::new(p.x+p.w-182.0,p.y+12.0,96.0,34.0) }
-fn skills(p: Rect) -> Rect { Rect::new(details(p).x-84.0,p.y+12.0,76.0,34.0) }
+fn details(p: Rect) -> Rect { Rect::new(p.x+p.w-150.0,p.y+5.0,96.0,34.0) }
+fn skills(p: Rect) -> Rect { Rect::new(details(p).x-84.0,p.y+5.0,76.0,34.0) }
 
 impl Pets {
     pub fn battle_skills(&self) -> &[(usize,String,i32,u32)] {
@@ -124,7 +125,7 @@ impl Pets {
     }
 
     pub fn update(&mut self, input: &FrameInput, connection: &Connection) -> bool {
-        let p = panel();
+        let p = self.frame.place(panel());
         let ctrl = input.keys_down.contains(&KeyCode::LeftControl) || input.keys_down.contains(&KeyCode::RightControl);
         if !input.keys_down.contains(&KeyCode::A) { self.shortcut = false; }
         let key = ctrl && input.keys_pressed.contains(&KeyCode::A);
@@ -135,6 +136,8 @@ impl Pets {
             return true;
         }
         if !self.open { return self.shortcut; }
+        if !(input.left.pressed && (skills(p).contains(input.position.into()) || details(p).contains(input.position.into())))
+            && self.frame.drag(input,p,1.0) { return true; }
         if clicked(input,skills(p)) {
             self.show_skills = !self.show_skills;
             self.detailed = false;
@@ -142,12 +145,12 @@ impl Pets {
             self.detailed = !self.detailed;
             self.show_skills = false;
         }
-        if clicked(input,close(p)) || input.keys_pressed.contains(&KeyCode::Escape) {
+        if clicked(input,WindowFrame::close(p,1.0)) || input.keys_pressed.contains(&KeyCode::Escape) {
             self.open = false;
             return true;
         }
         if let Some((_,start)) = self.pending {
-            if get_time()-start < 6.0 { return true; }
+            if get_time()-start < 6.0 { return self.shortcut || p.contains(input.position.into()); }
             self.pending = None;
             self.notice = "状态未确认".into();
         }
@@ -177,18 +180,14 @@ impl Pets {
                 }
             }
         }
-        true
+        self.shortcut || p.contains(input.position.into())
     }
 
     pub fn draw(&self, ui: &Ui) {
         if !self.open { return; }
-        let p = panel();
-        draw_rectangle(0.0,0.0,screen_width(),screen_height(),Color::new(0.0,0.0,0.0,0.35));
-        draw_rectangle(p.x,p.y,p.w,p.h,Color::from_rgba(17,29,44,255));
-        draw_rectangle_lines(p.x,p.y,p.w,p.h,2.0,SKYBLUE);
-        ui.label("宠物状态",p.x+16.0,p.y+37.0,24,GOLD);
+        let p = self.frame.place(panel());
+        self.frame.draw(ui,p,1.0,"宠物状态",200.0);
         ui.button(skills(p),"技能",self.show_skills);
-        ui.button(close(p),"关闭",false);
         for (i,slot) in self.slots.iter().enumerate() {
             let label = slot.as_ref().map_or_else(|| "空位".into(),|pet| {
                 let name: String = pet.label().chars().take(5).collect();
@@ -205,7 +204,7 @@ impl Pets {
         ui.button(details(p),if self.detailed { "概况" } else { "详细" },false);
         let heading = format!("{}  Lv.{}",pet.name.chars().take(5).collect::<String>(),v[9]);
         let heading_x = x.min(skills(p).x-12.0-ui.width(&heading,21));
-        ui.label(&heading,heading_x,p.y+37.0,21,GOLD);
+        ui.label(&heading,heading_x,p.y+29.0,21,GOLD);
         for (i,label) in STATES.iter().enumerate() { ui.button(state(p,i),label,v[24]&15==i as i32); }
         ui.label(&self.notice,p.x+392.0,p.y+408.0,17,GOLD);
         if self.show_skills {

@@ -1,5 +1,6 @@
 use macroquad::prelude::*;
 
+use crate::ui::WindowFrame;
 use crate::input::FrameInput;
 use crate::network::{Connection, integer};
 use crate::ui::{Ui, clicked};
@@ -62,6 +63,7 @@ impl Player {
 
 #[derive(Default)]
 pub struct Status {
+    frame: WindowFrame,
     player: Player,
     pub open: bool,
     confirm: Option<usize>,
@@ -85,7 +87,6 @@ fn plus(p: Rect, i: usize) -> Rect {
     Rect::new(p.x+p.w/3.0-48.0, p.y+162.0+i as f32*27.0, 30.0, 25.0)
 }
 
-fn close(p: Rect) -> Rect { Rect::new(p.x+p.w-74.0, p.y+10.0, 60.0, 32.0) }
 fn accept(p: Rect) -> Rect { Rect::new(p.x+p.w-184.0, p.y+406.0, 76.0, 36.0) }
 fn cancel(p: Rect) -> Rect { Rect::new(p.x+p.w-98.0, p.y+406.0, 76.0, 36.0) }
 
@@ -113,7 +114,7 @@ impl Status {
     }
 
     pub fn update(&mut self, input: &FrameInput, connection: &Connection) -> bool {
-        let p = panel();
+        let p = self.frame.place(panel());
         let key = |k| input.keys_pressed.contains(&k);
         let ctrl = input.keys_down.contains(&KeyCode::LeftControl) || input.keys_down.contains(&KeyCode::RightControl);
         if !input.keys_down.contains(&KeyCode::W) { self.shortcut = false; }
@@ -123,7 +124,8 @@ impl Status {
             return true;
         }
         if !self.open { return self.shortcut; }
-        if clicked(input, close(p)) || key(KeyCode::Escape) {
+        if self.frame.drag(input,p,1.0) { return true; }
+        if clicked(input, WindowFrame::close(p,1.0)) || key(KeyCode::Escape) {
             if self.confirm.is_some() && key(KeyCode::Escape) { self.confirm = None; }
             else { self.hide(); }
         } else if let Some(index) = self.confirm {
@@ -138,7 +140,7 @@ impl Status {
         } else if self.player.points > 0 && self.pending.is_none() {
             self.confirm = (0..5).find(|&i| clicked(input, plus(p, i)));
         }
-        true
+        !self.open || self.shortcut || key(KeyCode::Escape) || p.contains(input.position.into())
     }
 
     fn meter(&self, ui: &Ui, p: Rect, index: usize, name: &str, tint: Color) {
@@ -155,16 +157,12 @@ impl Status {
 
     pub fn draw(&self, ui: &Ui) {
         if !self.open { return; }
-        let p = panel();
+        let p = self.frame.place(panel());
         let data = &self.player;
         let b = &data.basic;
         let d = &data.detail;
         let col = p.w/3.0;
-        draw_rectangle(0.0,0.0,screen_width(),screen_height(),Color::new(0.0,0.0,0.0,0.32));
-        draw_rectangle(p.x,p.y,p.w,p.h,Color::from_rgba(17,29,44,252));
-        draw_rectangle_lines(p.x,p.y,p.w,p.h,2.0,SKYBLUE);
-        ui.label(&format!("{}    Lv.{}    {}",data.name,value(b[14]),data.job),p.x+20.0,p.y+33.0,24,GOLD);
-        ui.button(close(p),"关闭",false);
+        self.frame.draw(ui,p,1.0,&format!("状态    {}    Lv.{}    {}",data.name,value(b[14]),data.job),0.0);
         let title = if data.title.is_empty() { "无" } else { &data.title };
         ui.label(&format!("自定义称号  {title}"),p.x+20.0,p.y+60.0,17,LIGHTGRAY);
         let half = (p.w-52.0)*0.5;

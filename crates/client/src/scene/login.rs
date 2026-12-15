@@ -248,9 +248,9 @@ impl Login {
                 false
             } else {
                 (!self.pets.open && !self.skills.open && !self.bag.open && self.status.update(input, connection)) ||
-                (!self.pets.open && !self.skills.open && self.bag.update(input, connection, resources, world.stationary_tile())) ||
-                (!self.pets.open && self.skills.update(input, connection, &self.bag, world.stationary_tile().is_some(), self.status.mp())) ||
-                self.pets.update(input,connection)
+                (!self.status.open && !self.pets.open && !self.skills.open && self.bag.update(input, connection, resources, world.stationary_tile())) ||
+                (!self.status.open && !self.bag.open && !self.pets.open && self.skills.update(input, connection, &self.bag, world.stationary_tile().is_some(), self.status.mp())) ||
+                (!self.status.open && !self.bag.open && !self.skills.open && self.pets.update(input,connection))
             };
             world.update(dt, input, resources, effects, connection, &mut self.messages, panel_input)?;
         } else if self.state == State::Choose {

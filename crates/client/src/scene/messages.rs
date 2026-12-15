@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use macroquad::{miniquad::window, prelude::*};
 use cg_core::coords::Tile;
+use crate::ui::WindowFrame;
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, Edit, clicked}};
 
 const CHANNELS: [(&str, &str); 5] = [
@@ -28,6 +29,7 @@ fn lines(text: &str, width: usize) -> Vec<String> {
 }
 
 struct Dialog {
+    frame: WindowFrame,
     title: String,
     body: String,
     sequence: i32,
@@ -78,13 +80,13 @@ impl Dialog {
             if matches!(sequence, 334 | 335) { buttons.push((2, "返回".into())); }
         }
         if buttons.is_empty() { buttons.push((-1, "关闭".into())); }
-        Some(Self { title, body, sequence, object, buttons, options, scroll: 0, just_opened: true })
+        Some(Self { frame: WindowFrame::default(), title, body, sequence, object, buttons, options, scroll: 0, just_opened: true })
     }
 
     fn panel(&self) -> Rect {
         let w = (screen_width()-32.0).clamp(280.0, 620.0);
         let h = (screen_height()-32.0).clamp(270.0, 410.0);
-        Rect::new((screen_width()-w)*0.5, (screen_height()-h)*0.5, w, h)
+        self.frame.place(Rect::new((screen_width()-w)*0.5, (screen_height()-h)*0.5, w, h))
     }
 
     fn button(&self, i: usize) -> Rect {
@@ -107,13 +109,15 @@ impl Dialog {
 
     fn update(&mut self, input: &FrameInput) -> Option<(i32, usize)> {
         if std::mem::take(&mut self.just_opened) { return None; }
+        let p = self.panel();
+        if self.frame.drag(input,p,1.0) { return None; }
         let key = |k| input.keys_pressed.contains(&k);
         let (rows, count) = self.body_lines();
         let max = rows.len().saturating_sub(count);
         if input.wheel.1 < 0.0 || key(KeyCode::Down) { self.scroll += 1; }
         if input.wheel.1 > 0.0 || key(KeyCode::Up) { self.scroll = self.scroll.saturating_sub(1); }
         self.scroll = self.scroll.min(max);
-        if key(KeyCode::Escape) {
+        if key(KeyCode::Escape) || clicked(input, WindowFrame::close(p,1.0)) {
             return Some((if self.buttons.iter().any(|b| b.0 == 2) { 2 } else { -1 }, 0));
         }
         for i in 0..self.options.len() {
@@ -128,12 +132,9 @@ impl Dialog {
 
     fn draw(&self, ui: &Ui) {
         let p = self.panel();
-        draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0,0.0,0.0,0.36));
-        draw_rectangle(p.x,p.y,p.w,p.h,Color::from_rgba(18,30,45,248));
-        draw_rectangle_lines(p.x,p.y,p.w,p.h,2.0,SKYBLUE);
-        ui.label(&self.title,p.x+23.0,p.y+34.0,24,GOLD);
+        self.frame.draw(ui,p,1.0,&self.title,88.0);
         let (rows, count) = self.body_lines();
-        if rows.len() > count { ui.label("滚轮翻阅",p.x+p.w-100.0,p.y+33.0,17,LIGHTGRAY); }
+        if rows.len() > count { ui.label("滚轮翻阅",p.x+p.w-132.0,p.y+29.0,17,LIGHTGRAY); }
         for (i, line) in rows.iter().skip(self.scroll).take(count).enumerate() {
             ui.label(line,p.x+24.0,p.y+68.0+i as f32*25.0,20,WHITE);
         }

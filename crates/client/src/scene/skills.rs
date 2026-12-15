@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use macroquad::prelude::*;
 
 use super::bag::Bag;
+use crate::ui::WindowFrame;
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, clicked}};
 
 struct Tech {
@@ -34,6 +35,7 @@ impl Skill {
 
 #[derive(Default)]
 pub struct Skills {
+    frame: WindowFrame,
     pub open: bool,
     list: BTreeMap<i32, Skill>,
     selected: Option<i32>,
@@ -51,7 +53,6 @@ fn panel() -> Rect {
     Rect::new((screen_width()-w)*0.5,(screen_height()-440.0)*0.5,w,440.0)
 }
 fn row(p: Rect, i: usize) -> Rect { Rect::new(p.x+14.0,p.y+62.0+i as f32*40.0,208.0,36.0) }
-fn close(p: Rect) -> Rect { Rect::new(p.x+p.w-76.0,p.y+12.0,60.0,32.0) }
 fn action(p: Rect) -> Rect { Rect::new(p.x+p.w-136.0,p.y+388.0,120.0,38.0) }
 fn arrow(p: Rect, y: f32, right: bool) -> Rect {
     let x = if y == 390.0 { if right { 182.0 } else { 14.0 } }
@@ -161,7 +162,7 @@ impl Skills {
 
     pub fn update(&mut self, input: &FrameInput, connection: &Connection, bag: &Bag,
                   stationary: bool, mp: Option<i32>) -> bool {
-        let p = panel();
+        let p = self.frame.place(panel());
         let key = |k| input.keys_pressed.contains(&k);
         let ctrl = input.keys_down.contains(&KeyCode::LeftControl) || input.keys_down.contains(&KeyCode::RightControl);
         if (ctrl && key(KeyCode::E)) || (!self.open && clicked(input,super::menu_slot(1))) {
@@ -169,7 +170,8 @@ impl Skills {
             return true;
         }
         if !self.open { return false; }
-        if clicked(input,close(p)) || key(KeyCode::Escape) {
+        if self.frame.drag(input,p,1.0) { return true; }
+        if clicked(input,WindowFrame::close(p,1.0)) || key(KeyCode::Escape) {
             if key(KeyCode::Escape) && self.confirm { self.confirm = false; }
             else { self.hide(); }
             return true;
@@ -178,6 +180,7 @@ impl Skills {
             self.pending = None;
             self.notice = "未收到工作结果".into();
         }
+        if !p.contains(input.position.into()) { return false; }
         let step = |y| if clicked(input,arrow(p,y,false)) { -1isize }
             else if clicked(input,arrow(p,y,true)) { 1 } else { 0 };
         let page = self.page();
@@ -229,16 +232,12 @@ impl Skills {
 
     pub fn draw(&self, ui: &Ui, bag: &Bag, mp: Option<i32>) {
         if !self.open { return; }
-        let p = panel();
+        let p = self.frame.place(panel());
         let x = p.x+238.0;
         let w = p.w-254.0;
-        draw_rectangle(0.0,0.0,screen_width(),screen_height(),Color::new(0.0,0.0,0.0,0.32));
-        draw_rectangle(p.x,p.y,p.w,p.h,Color::from_rgba(17,29,44,252));
-        draw_rectangle_lines(p.x,p.y,p.w,p.h,2.0,SKYBLUE);
         let used: i32 = self.list.values().map(|s| s.slots).sum();
-        ui.label(&format!("人物技能    占用 {used} 格"),p.x+16.0,p.y+36.0,21,GOLD);
-        if let Some(n) = mp { ui.label(&format!("当前 MP  {n}"),x,p.y+36.0,19,SKYBLUE); }
-        ui.button(close(p),"关闭",false);
+        self.frame.draw(ui,p,1.0,&format!("人物技能    占用 {used} 格"),0.0);
+        if let Some(n) = mp { ui.label(&format!("当前 MP  {n}"),x,p.y+29.0,19,SKYBLUE); }
         let page = self.page();
         let arrows = |y| {
             ui.button(arrow(p,y,false),"<",false);
