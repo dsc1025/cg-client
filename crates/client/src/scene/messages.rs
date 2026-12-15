@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use macroquad::{miniquad::window, prelude::*};
 use cg_core::coords::Tile;
-use crate::ui::WindowFrame;
+use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, Edit, clicked}};
 
 const CHANNELS: [(&str, &str); 5] = [
@@ -91,20 +91,20 @@ impl Dialog {
 
     fn button(&self, i: usize) -> Rect {
         let p = self.panel();
-        let step = ((p.w-24.0)/self.buttons.len() as f32).min(118.0);
-        Rect::new(p.x+p.w*0.5+step*(i as f32-self.buttons.len() as f32*0.5)+3.0, p.y+p.h-52.0, step-6.0, 38.0)
+        let step = ((p.w-2.0*PADDING)/self.buttons.len() as f32).min(118.0);
+        Rect::new(p.x+p.w*0.5+step*(i as f32-self.buttons.len() as f32*0.5)+3.0, p.y+p.h-PADDING-38.0, step-6.0, 38.0)
     }
 
     fn choice(&self, i: usize) -> Rect {
         let p = self.panel();
-        let w = (p.w-32.0)*0.5;
-        Rect::new(p.x+16.0+(i%2) as f32*w, p.y+p.h-60.0-(self.options.len().div_ceil(2)-i/2) as f32*38.0, w-5.0, 34.0)
+        let w = (p.w-2.0*PADDING+5.0)*0.5;
+        Rect::new(p.x+PADDING+(i%2) as f32*w, p.y+p.h-PADDING-46.0-(self.options.len().div_ceil(2)-i/2) as f32*38.0, w-5.0, 34.0)
     }
 
     fn body_lines(&self) -> (Vec<String>, usize) {
         let p = self.panel();
-        let height = p.h-126.0-self.options.len().div_ceil(2) as f32*38.0;
-        (lines(self.body.trim(), ((p.w-54.0)/11.0) as usize), (height/25.0).max(1.0) as usize)
+        let height = p.h-CONTENT_TOP-PADDING-46.0-self.options.len().div_ceil(2) as f32*38.0;
+        (lines(self.body.trim(), ((p.w-2.0*PADDING)/11.0) as usize), (height/25.0).max(1.0) as usize)
     }
 
     fn update(&mut self, input: &FrameInput) -> Option<(i32, usize)> {
@@ -136,7 +136,7 @@ impl Dialog {
         let (rows, count) = self.body_lines();
         if rows.len() > count { ui.label("滚轮翻阅",p.x+p.w-132.0,p.y+29.0,17,LIGHTGRAY); }
         for (i, line) in rows.iter().skip(self.scroll).take(count).enumerate() {
-            ui.label(line,p.x+24.0,p.y+68.0+i as f32*25.0,20,WHITE);
+            ui.label(line,p.x+PADDING,p.y+CONTENT_TOP+17.0+i as f32*25.0,20,WHITE);
         }
         for (i, option) in self.options.iter().enumerate() {
             ui.button(self.choice(i), &format!("{}. {}", i+1, option), false);

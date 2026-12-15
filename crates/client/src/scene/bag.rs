@@ -2,7 +2,7 @@ use cg_core::{coords::Tile, resources::Resources};
 use macroquad::prelude::*;
 
 use super::assets::{Key, Textures};
-use crate::ui::WindowFrame;
+use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{PanelLayout, Ui, clicked}};
 
 const FIRST: usize = 8;
@@ -47,10 +47,10 @@ impl BagLayout {
         let mut panel = PanelLayout::centered(width, 396.0);
         panel.bounds = frame.place(panel.bounds);
         let close = WindowFrame::close(panel.bounds,panel.scale);
-        let action = panel.rect(width - 148.0, 342.0, 132.0, 38.0);
-        let cells = std::array::from_fn(|i| panel.rect(16.0 + (i % 5) as f32 * 59.0,
-            64.0 + (i / 5) as f32 * 59.0, 56.0, 56.0));
-        let details = panel.rect(328.0, 64.0, width - 346.0, 262.0);
+        let action = panel.rect(width - PADDING - 132.0, 396.0 - PADDING - 38.0, 132.0, 38.0);
+        let cells = std::array::from_fn(|i| panel.rect(PADDING + (i % 5) as f32 * 59.0,
+            CONTENT_TOP + (i / 5) as f32 * 59.0, 56.0, 56.0));
+        let details = panel.rect(332.0, CONTENT_TOP, width - 332.0 - PADDING, 262.0);
         Self { panel, close, action, cells, details }
     }
 
@@ -233,8 +233,8 @@ impl Bag {
                 ui.label(&n,x,r.y+51.0*s,font(17),WHITE);
             }
         }
-        ui.label("左键查看或拖动    右键使用",p.x+16.0*s,p.y+325.0*s,font(17),LIGHTGRAY);
-        ui.label(&self.notice,p.x+16.0*s,p.y+368.0*s,font(17),GOLD);
+        ui.label("左键查看或拖动    右键使用",p.x+PADDING*s,p.y+325.0*s,font(17),LIGHTGRAY);
+        ui.label(&self.notice,p.x+PADDING*s,p.y+364.0*s,font(17),GOLD);
         let x = layout.details.x;
         let first_line = layout.details.y + 19.0*s;
         let size = font(18);

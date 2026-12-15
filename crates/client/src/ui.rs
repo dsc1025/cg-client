@@ -2,6 +2,10 @@ use macroquad::prelude::*;
 use macroquad::miniquad::window;
 use crate::input::FrameInput;
 
+pub const PADDING: f32 = 20.0;
+const BAR_HEIGHT: f32 = 44.0;
+pub const CONTENT_TOP: f32 = BAR_HEIGHT + PADDING;
+
 #[derive(Default)]
 pub struct WindowFrame {
     position: Option<Vec2>,
@@ -23,7 +27,7 @@ impl WindowFrame {
 
     pub fn drag(&mut self, input: &FrameInput, p: Rect, s: f32) -> bool {
         let mouse: Vec2 = input.position.into();
-        let bar = Rect::new(p.x,p.y,p.w,44.0*s);
+        let bar = Rect::new(p.x,p.y,p.w,BAR_HEIGHT*s);
         if input.left.pressed {
             self.grab = (bar.contains(mouse) && !Self::close(p,s).contains(mouse))
                 .then_some(mouse-vec2(p.x,p.y));
@@ -39,7 +43,7 @@ impl WindowFrame {
     pub fn draw(&self, ui: &Ui, p: Rect, s: f32, title: &str, reserved: f32) {
         let header = Color::from_rgba(29,53,74,235);
         let body = Color::from_rgba(12,24,38,204);
-        let bar = 44.0*s;
+        let bar = BAR_HEIGHT*s;
         let radius = (12.0*s).round().min(p.h*0.25);
         for i in 0..radius as i32 {
             let y = i as f32;
@@ -53,14 +57,14 @@ impl WindowFrame {
         draw_rectangle(p.x,p.y+bar,p.w,1.0,Color::from_rgba(107,193,220,135));
         let close = Self::close(p,s);
         let size = (21.0*s).round().max(1.0) as u16;
-        let limit = close.x-p.x-28.0*s-reserved;
+        let limit = close.x-p.x-(PADDING+12.0)*s-reserved;
         let mut label = title.to_owned();
         if ui.width(title,size) > limit {
             let dots = ui.width("…",size);
             while !label.is_empty() && ui.width(&label,size)+dots > limit { label.pop(); }
             label.push('…');
         }
-        ui.label(&label,p.x+16.0*s,p.y+29.0*s,size,Color::from_rgba(240,231,201,255));
+        ui.label(&label,p.x+PADDING*s,p.y+29.0*s,size,Color::from_rgba(240,231,201,255));
         let x = close.x+close.w*0.5;
         let y = close.y+close.h*0.5;
         if close.contains(mouse_position().into()) {

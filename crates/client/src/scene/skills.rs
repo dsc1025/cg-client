@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use macroquad::prelude::*;
 
 use super::bag::Bag;
-use crate::ui::WindowFrame;
+use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, clicked}};
 
 struct Tech {
@@ -52,11 +52,11 @@ fn panel() -> Rect {
     let w = (screen_width()-20.0).clamp(600.0,720.0);
     Rect::new((screen_width()-w)*0.5,(screen_height()-440.0)*0.5,w,440.0)
 }
-fn row(p: Rect, i: usize) -> Rect { Rect::new(p.x+14.0,p.y+62.0+i as f32*40.0,208.0,36.0) }
-fn action(p: Rect) -> Rect { Rect::new(p.x+p.w-136.0,p.y+388.0,120.0,38.0) }
+fn row(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING,p.y+CONTENT_TOP+i as f32*40.0,208.0,36.0) }
+fn action(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-120.0,p.y+p.h-PADDING-38.0,120.0,38.0) }
 fn arrow(p: Rect, y: f32, right: bool) -> Rect {
-    let x = if y == 390.0 { if right { 182.0 } else { 14.0 } }
-        else if right { p.w-56.0 } else { 238.0 };
+    let x = if y == 388.0 { if right { PADDING+168.0 } else { PADDING } }
+        else if right { p.w-PADDING-40.0 } else { PADDING+224.0 };
     Rect::new(p.x+x,p.y+y,40.0,32.0)
 }
 
@@ -184,8 +184,8 @@ impl Skills {
         let step = |y| if clicked(input,arrow(p,y,false)) { -1isize }
             else if clicked(input,arrow(p,y,true)) { 1 } else { 0 };
         let page = self.page();
-        if self.list.len() > PAGE && step(390.0) != 0 {
-            let next = page.saturating_add_signed(step(390.0)).min((self.list.len()-1)/PAGE);
+        if self.list.len() > PAGE && step(388.0) != 0 {
+            let next = page.saturating_add_signed(step(388.0)).min((self.list.len()-1)/PAGE);
             self.select(self.list.keys().nth(next*PAGE).copied());
         } else if let Some(i) = (0..PAGE).find(|&i| clicked(input,row(p,i))) {
             if let Some(&s) = self.list.keys().nth(page*PAGE+i) { self.select(Some(s)); }
@@ -233,8 +233,8 @@ impl Skills {
     pub fn draw(&self, ui: &Ui, bag: &Bag, mp: Option<i32>) {
         if !self.open { return; }
         let p = self.frame.place(panel());
-        let x = p.x+238.0;
-        let w = p.w-254.0;
+        let x = p.x+PADDING+224.0;
+        let w = p.w-2.0*PADDING-224.0;
         let used: i32 = self.list.values().map(|s| s.slots).sum();
         self.frame.draw(ui,p,1.0,&format!("人物技能    占用 {used} 格"),0.0);
         if let Some(n) = mp { ui.label(&format!("当前 MP  {n}"),x,p.y+29.0,19,SKYBLUE); }
@@ -244,8 +244,8 @@ impl Skills {
             ui.button(arrow(p,y,true),">",false);
         };
         if self.list.len() > PAGE {
-            arrows(390.0);
-            ui.label(&format!("{} / {}",page+1,self.list.len().div_ceil(PAGE)),p.x+94.0,p.y+413.0,18,WHITE);
+            arrows(388.0);
+            ui.label(&format!("{} / {}",page+1,self.list.len().div_ceil(PAGE)),p.x+PADDING+80.0,p.y+411.0,18,WHITE);
         }
         for (i,(&slot,skill)) in self.list.iter().skip(page*PAGE).take(PAGE).enumerate() {
             let name: String = skill.name.chars().take(6).collect();

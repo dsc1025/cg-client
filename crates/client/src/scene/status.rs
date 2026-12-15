@@ -1,6 +1,6 @@
 use macroquad::prelude::*;
 
-use crate::ui::WindowFrame;
+use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::input::FrameInput;
 use crate::network::{Connection, integer};
 use crate::ui::{Ui, clicked};
@@ -79,16 +79,16 @@ fn value(n: Option<i32>) -> String {
 
 fn panel() -> Rect {
     let w = (screen_width()-24.0).clamp(540.0, 664.0);
-    let h = 458.0;
+    let h = CONTENT_TOP + 396.0 + PADDING;
     Rect::new((screen_width()-w)*0.5, (screen_height()-h)*0.5, w, h)
 }
 
 fn plus(p: Rect, i: usize) -> Rect {
-    Rect::new(p.x+p.w/3.0-48.0, p.y+162.0+i as f32*27.0, 30.0, 25.0)
+    Rect::new(p.x+p.w/3.0-48.0, p.y+CONTENT_TOP+116.0+i as f32*27.0, 30.0, 25.0)
 }
 
-fn accept(p: Rect) -> Rect { Rect::new(p.x+p.w-184.0, p.y+406.0, 76.0, 36.0) }
-fn cancel(p: Rect) -> Rect { Rect::new(p.x+p.w-98.0, p.y+406.0, 76.0, 36.0) }
+fn accept(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-162.0, p.y+p.h-PADDING-36.0, 76.0, 36.0) }
+fn cancel(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-76.0, p.y+p.h-PADDING-36.0, 76.0, 36.0) }
 
 impl Status {
     pub fn mp(&self) -> Option<i32> { self.player.basic[2] }
@@ -164,21 +164,21 @@ impl Status {
         let col = p.w/3.0;
         self.frame.draw(ui,p,1.0,&format!("状态    {}    Lv.{}    {}",data.name,value(b[14]),data.job),0.0);
         let title = if data.title.is_empty() { "无" } else { &data.title };
-        ui.label(&format!("自定义称号  {title}"),p.x+20.0,p.y+60.0,17,LIGHTGRAY);
-        let half = (p.w-52.0)*0.5;
-        self.meter(ui,Rect::new(p.x+20.0,p.y+72.0,half,28.0),0,"生命 HP",Color::from_rgba(157,55,69,255));
-        self.meter(ui,Rect::new(p.x+32.0+half,p.y+72.0,half,28.0),2,"魔力 MP",Color::from_rgba(36,94,158,255));
-        ui.label(&format!("经验  {} / {}",value(b[12]),value(b[13])),p.x+20.0,p.y+123.0,18,WHITE);
-        ui.label(&format!("金币  {}",value(b[26])),p.x+32.0+half,p.y+123.0,18,GOLD);
+        ui.label(&format!("自定义称号  {title}"),p.x+PADDING,p.y+CONTENT_TOP+14.0,17,LIGHTGRAY);
+        let half = (p.w-2.0*PADDING-12.0)*0.5;
+        self.meter(ui,Rect::new(p.x+PADDING,p.y+CONTENT_TOP+26.0,half,28.0),0,"生命 HP",Color::from_rgba(157,55,69,255));
+        self.meter(ui,Rect::new(p.x+PADDING+12.0+half,p.y+CONTENT_TOP+26.0,half,28.0),2,"魔力 MP",Color::from_rgba(36,94,158,255));
+        ui.label(&format!("经验  {} / {}",value(b[12]),value(b[13])),p.x+PADDING,p.y+CONTENT_TOP+77.0,18,WHITE);
+        ui.label(&format!("金币  {}",value(b[26])),p.x+PADDING+12.0+half,p.y+CONTENT_TOP+77.0,18,GOLD);
         let row = |column: usize, i: usize, label: &str, v: Option<i32>| {
-            let x = p.x+20.0+column as f32*col;
+            let x = p.x+PADDING+column as f32*col;
             let spacing = if column == 2 { 23.0 } else { 27.0 };
-            let y = p.y+181.0+i as f32*spacing;
+            let y = p.y+CONTENT_TOP+135.0+i as f32*spacing;
             ui.label(label,x,y,18,LIGHTGRAY);
             ui.label(&value(v),x+74.0,y,18,WHITE);
         };
         for (i, name) in ["基础能力","战斗能力","修正与抗性"].iter().enumerate() {
-            ui.label(name,p.x+20.0+i as f32*col,p.y+152.0,19,SKYBLUE);
+            ui.label(name,p.x+PADDING+i as f32*col,p.y+CONTENT_TOP+106.0,19,SKYBLUE);
         }
         for i in 0..5 {
             row(0,i,BASE[i],b[4+i]);
@@ -193,9 +193,9 @@ impl Status {
         row(1,7,"受伤",d[11]);
         for (i,label) in RESIST.iter().enumerate() { row(2,i,label,d[i]); }
         let elements = format!("地 {}    水 {}    火 {}    风 {}",value(b[22]),value(b[23]),value(b[24]),value(b[25]));
-        ui.label(&elements,p.x+20.0,p.y+397.0,18,SKYBLUE);
+        ui.label(&elements,p.x+PADDING,p.y+CONTENT_TOP+351.0,18,SKYBLUE);
         if let Some(i) = self.confirm {
-            ui.label(&format!("消耗 1 点增加{}？",BASE[i]),p.x+20.0,p.y+431.0,19,GOLD);
+            ui.label(&format!("消耗 1 点增加{}？",BASE[i]),p.x+PADDING,p.y+CONTENT_TOP+385.0,19,GOLD);
             ui.button(accept(p),"确认",true);
             ui.button(cancel(p),"取消",false);
         } else {
@@ -204,7 +204,7 @@ impl Status {
                 Some(_) => "等待服务器确认",
                 None => &self.notice,
             };
-            ui.label(&format!("剩余点数  {}    {notice}",data.points),p.x+20.0,p.y+431.0,18,GOLD);
+            ui.label(&format!("剩余点数  {}    {notice}",data.points),p.x+PADDING,p.y+CONTENT_TOP+385.0,18,GOLD);
         }
     }
 }

@@ -1,5 +1,5 @@
 use macroquad::prelude::*;
-use crate::ui::WindowFrame;
+use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, clicked}};
 
 #[derive(Clone, Default)]
@@ -57,8 +57,8 @@ fn panel() -> Rect {
     let w = (screen_width()-20.0).clamp(600.0,740.0);
     Rect::new((screen_width()-w)*0.5,(screen_height()-438.0)*0.5,w,438.0)
 }
-fn row(p: Rect, i: usize) -> Rect { Rect::new(p.x+16.0,p.y+65.0+i as f32*58.0,190.0,50.0) }
-fn state(p: Rect, i: usize) -> Rect { Rect::new(p.x+16.0+i as f32*92.0,p.y+382.0,84.0,38.0) }
+fn row(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING,p.y+CONTENT_TOP+i as f32*58.0,190.0,50.0) }
+fn state(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING+i as f32*92.0,p.y+p.h-PADDING-38.0,84.0,38.0) }
 fn details(p: Rect) -> Rect { Rect::new(p.x+p.w-150.0,p.y+5.0,96.0,34.0) }
 fn skills(p: Rect) -> Rect { Rect::new(details(p).x-84.0,p.y+5.0,76.0,34.0) }
 
@@ -196,20 +196,20 @@ impl Pets {
             ui.button(row(p,i),&label,i==self.selected && slot.is_some());
         }
         let Some(pet) = &self.slots[self.selected] else {
-            ui.label("暂无宠物",p.x+226.0,p.y+82.0,18,LIGHTGRAY);
+            ui.label("暂无宠物",p.x+PADDING+210.0,p.y+82.0,18,LIGHTGRAY);
             return;
         };
         let v = &pet.values;
-        let x = p.x+226.0;
+        let x = p.x+PADDING+210.0;
         ui.button(details(p),if self.detailed { "概况" } else { "详细" },false);
         let heading = format!("{}  Lv.{}",pet.name.chars().take(5).collect::<String>(),v[9]);
         let heading_x = x.min(skills(p).x-12.0-ui.width(&heading,21));
         ui.label(&heading,heading_x,p.y+29.0,21,GOLD);
         for (i,label) in STATES.iter().enumerate() { ui.button(state(p,i),label,v[24]&15==i as i32); }
-        ui.label(&self.notice,p.x+392.0,p.y+408.0,17,GOLD);
+        ui.label(&self.notice,p.x+392.0,p.y+406.0,17,GOLD);
         if self.show_skills {
-            ui.label("宠物技能",x,p.y+76.0,18,SKYBLUE);
-            ui.label("消耗 MP",p.x+p.w-100.0,p.y+76.0,18,SKYBLUE);
+            ui.label("宠物技能",x,p.y+CONTENT_TOP+15.0,18,SKYBLUE);
+            ui.label("消耗 MP",p.x+p.w-100.0,p.y+CONTENT_TOP+15.0,18,SKYBLUE);
             if pet.skills.is_empty() { ui.label("暂无技能",x,p.y+104.0,18,LIGHTGRAY); }
             for (i,(slot,name,cost,_)) in pet.skills.iter().enumerate() {
                 let y = p.y+104.0+i as f32*27.0;
@@ -223,7 +223,7 @@ impl Pets {
                 "抗毒","抗昏睡","抗石化","抗酒醉","抗混乱","抗遗忘"];
             for (i,label) in labels.iter().enumerate() {
                 let n = pet.details[i].map_or_else(|| "—".to_owned(),|n| n.to_string());
-                let left = x+(i/8) as f32*(p.w-236.0)*0.5;
+                let left = x+(i/8) as f32*(p.w-210.0-2.0*PADDING)*0.5;
                 let y = p.y+84.0+(i%8) as f32*36.0;
                 ui.label(label,left,y,18,LIGHTGRAY);
                 ui.label(&n,left+82.0,y,18,WHITE);
@@ -242,7 +242,7 @@ impl Pets {
         if pet.skills.is_empty() { ui.label("暂无技能",x,p.y+256.0,16,LIGHTGRAY); }
         for (i,(_,name,cost,_)) in pet.skills.iter().enumerate() {
             ui.label(&format!("{}  {cost}",name.chars().take(7).collect::<String>()),
-                x+(i/5) as f32*(p.w-236.0)*0.5,p.y+256.0+(i%5) as f32*24.0,16,WHITE);
+                x+(i/5) as f32*(p.w-210.0-2.0*PADDING)*0.5,p.y+256.0+(i%5) as f32*24.0,16,WHITE);
         }
     }
 }
