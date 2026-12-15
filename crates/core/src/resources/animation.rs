@@ -7,7 +7,6 @@ pub struct Archive {
     pub name: String,
     pub pack: usize,
     pub count: usize,
-    frame_offset: u32,
     index: PathBuf,
     rows: std::sync::OnceLock<std::collections::HashMap<u32, usize>>,
     data: PathBuf,
@@ -54,11 +53,8 @@ pub(super) fn archives(resources: &Resources) -> Vec<Archive> {
                 })
         }) else { continue };
         if *len > 0 && *len % 12 == 0 && resources.files.contains_key(&data) {
-            // Anime_4 starts at 19642, after 72 additional map graphics in GraphicInfo_66.
-            let frame_offset = if name == "AnimeInfo_4.bin" && resources.packs[pack].name == "GraphicInfo_66.bin"
-                && resources.packs[pack].count == 252824 { 72 } else { 0 };
             result.push(Archive {
-                name: name.into(), pack, count: (*len / 12) as usize, frame_offset,
+                name: name.into(), pack, count: (*len / 12) as usize,
                 index: index.clone(), data, rows: Default::default(),
             });
         }
@@ -125,8 +121,7 @@ impl Archive {
                 let mut frame = [0; 10];
                 data.read_exact(&mut frame)?;
                 frames.push(Frame {
-                    row: dword(&frame, 0).checked_add(self.frame_offset)
-                        .ok_or_else(|| io::Error::other("Invalid animation frame"))?,
+                    row: dword(&frame, 0),
                     dx: word(&frame, 4) as i16,
                     dy: word(&frame, 6) as i16,
                     event: word(&frame, 8),

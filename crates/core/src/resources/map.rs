@@ -88,6 +88,11 @@ impl Resources {
         map.read(self.tiles.as_ref().unwrap())
     }
 
+    pub fn picture_by_serial(&mut self, serial: u32) -> io::Result<Option<Picture>> {
+        self.ensure_tiles()?;
+        Ok(self.tiles.as_ref().and_then(|tiles| tiles.get(&serial)).copied())
+    }
+
     fn ensure_tiles(&mut self) -> io::Result<()> {
         if self.tiles.is_none() {
             let mut tiles = TileIndex::new();

@@ -22,7 +22,7 @@ struct Actor {
 impl Actor {
     fn load(resources: &Resources) -> Option<Self> {
         let archive = resources.animations.first()?;
-        let animation = archive.load(0).map_err(|err| log::warn!("Actor: {err}")).ok()?;
+        let animation = archive.load(archive.find(100000)?).map_err(|err| log::warn!("Actor: {err}")).ok()?;
         Some(Self { animation, pack: archive.pack, clip: 0, player: Playback::default() })
     }
 

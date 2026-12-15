@@ -7,6 +7,7 @@ const WALK_INTERVAL: f64 = 0.250;
 struct Entity {
     name: String,
     actor: Option<Actor>,
+    picture: Option<Picture>,
     walker: Walker,
 }
 
@@ -138,9 +139,24 @@ impl Online {
             }
             "nsY" => for record in rest.split('\t') {
                 let fields: Vec<_> = record.split('|').collect();
-                if fields.len() < 9 { continue; }
-                let (Some(id), Ok(x), Ok(y), Ok(dir), Ok(image)) = (integer(fields[1]), fields[2].parse(),
-                    fields[3].parse(), fields[4].parse::<u16>(), fields[5].parse::<u32>()) else { continue };
+                let (object, sx, sy, direction, graphic, name) = match fields.as_slice() {
+                    [object, x, y, graphic, _, name, count] => {
+                        let label = match count.parse::<u32>() {
+                            Ok(n) if n > 1 => format!("{name} ×{n}"),
+                            _ => name.to_string(),
+                        };
+                        (*object, *x, *y, "0", *graphic, label)
+                    }
+                    [object, x, y, amount] => {
+                        let Ok(gold) = amount.parse::<u32>() else { continue };
+                        (*object, *x, *y, "0", "0", format!("金币 ×{gold}"))
+                    }
+                    [_, object, x, y, direction, graphic, _, _, name, ..] =>
+                        (*object, *x, *y, *direction, *graphic, name.to_string()),
+                    _ => continue,
+                };
+                let (Some(id), Ok(x), Ok(y), Ok(dir), Ok(image)) = (integer(object), sx.parse(),
+                    sy.parse(), direction.parse::<u16>(), graphic.parse::<u32>()) else { continue };
                 let tile = Tile { x, y };
                 if self.level.map.index(tile).is_none() { continue; }
                 if id == self.player {
@@ -148,16 +164,21 @@ impl Online {
                         if walker.destination().is_none() { walker.direction = dir % 8; }
                     }
                     if self.actor.as_ref().map(|a| a.animation.id) != Some(image) {
-                        if let Some(new) = actor(resources, image) { self.actor = Some(new); }
+                        self.actor = actor(resources, image);
                     }
                     continue;
                 }
                 if self.entities.len() >= 512 && !self.entities.contains_key(&id) { continue; }
                 let mut walker = Walker::new(tile);
                 walker.direction = dir % 8;
-                self.entities.insert(id, Entity {
-                    name: fields[8].to_owned(), walker, actor: actor(resources, image),
-                });
+                let animation = if fields.len() >= 9 { actor(resources, image) } else { None };
+                let picture = if animation.is_none() && image != 0 {
+                    resources.picture_by_serial(image).map_err(|e| e.to_string())?
+                } else { None };
+                if image != 0 && animation.is_none() && picture.is_none() {
+                    log::warn!("Missing world graphic: object={id} image={image} fields={}", fields.len());
+                }
+                self.entities.insert(id, Entity { name, walker, actor: animation, picture });
             },
             "uSB" => for id in rest.split(',').filter_map(integer) { self.entities.remove(&id); },
             "NI" => for record in rest.split(',') {
@@ -231,6 +252,8 @@ impl Online {
                 let clip = &actor.animation.clips[actor.clip];
                 actor.player.advance(clip, dt.min(0.1), true, |_| {});
                 self.level.textures.prepare((actor.pack, clip.frames[actor.player.index].row as u64), resources);
+            } else if let Some(pic) = entity.picture {
+                self.level.textures.prepare(pic.key, resources);
             }
         }
         Ok(())
@@ -241,6 +264,10 @@ impl Online {
             if let Some(actor) = &entity.actor {
                 if let Some(sprite) = self.level.textures.actor(actor.pack, &actor.animation.clips[actor.clip],
                     actor.player.index, entity.walker.position()) { sprites.push(sprite); }
+            } else if let Some(pic) = entity.picture {
+                if let Some(image) = self.level.textures.get(pic.key) {
+                    sprites.push(image.sprite(entity.walker.position(), Layer::Object));
+                }
             }
         }
     }
@@ -251,7 +278,6 @@ impl Online {
         for entity in self.entities.values() {
             let p = self.level.camera.project(entity.walker.position(), viewport());
             if p.y > screen_height()-58.0 { continue; }
-            if entity.actor.is_none() { draw_circle(p.x, p.y, 5.0, SKYBLUE); }
             ui.label(&entity.name, p.x - ui.width(&entity.name, 16)*0.5, p.y+18.0, 16, WHITE);
         }
         let width = ui.width(&self.name, 22) + 30.0;
