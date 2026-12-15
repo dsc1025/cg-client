@@ -101,6 +101,10 @@ impl Dialog {
         Rect::new(p.x+PADDING+(i%2) as f32*w, p.y+p.h-PADDING-46.0-(self.options.len().div_ceil(2)-i/2) as f32*38.0, w-5.0, 34.0)
     }
 
+    fn track(p: Rect, count: usize) -> Rect {
+        Rect::new(p.x+p.w-14.0,p.y+CONTENT_TOP,8.0,count as f32*25.0)
+    }
+
     fn body_lines(&self) -> (Vec<String>, usize) {
         let p = self.panel();
         let height = p.h-CONTENT_TOP-PADDING-46.0-self.options.len().div_ceil(2) as f32*38.0;
@@ -116,7 +120,7 @@ impl Dialog {
         let max = rows.len().saturating_sub(count);
         if input.wheel.1 < 0.0 || key(KeyCode::Down) { self.scroll += 1; }
         if input.wheel.1 > 0.0 || key(KeyCode::Up) { self.scroll = self.scroll.saturating_sub(1); }
-        self.scroll = self.scroll.min(max);
+        self.scroll = crate::ui::scroll_to(input,Self::track(p,count),max).unwrap_or(self.scroll.min(max));
         if key(KeyCode::Escape) || clicked(input, WindowFrame::close(p,1.0)) {
             return Some((if self.buttons.iter().any(|b| b.0 == 2) { 2 } else { -1 }, 0));
         }
@@ -135,6 +139,7 @@ impl Dialog {
         self.frame.draw(ui,p,1.0,&self.title,88.0);
         let (rows, count) = self.body_lines();
         if rows.len() > count { ui.label("滚轮翻阅",p.x+p.w-132.0,p.y+29.0,17,LIGHTGRAY); }
+        ui.scrollbar(Self::track(p,count),self.scroll,count,rows.len());
         for (i, line) in rows.iter().skip(self.scroll).take(count).enumerate() {
             ui.label(line,p.x+PADDING,p.y+CONTENT_TOP+17.0+i as f32*25.0,20,WHITE);
         }
@@ -160,6 +165,10 @@ pub struct Messages {
 }
 
 impl Messages {
+    pub(super) fn editing(&self) -> bool { self.active }
+
+    fn next_channel(&mut self) { self.channel = (self.channel+1)%CHANNELS.len(); }
+
     pub fn modal(&self) -> bool { self.active || self.dialog.is_some() }
 
     pub fn change_map(&mut self) {
@@ -197,7 +206,6 @@ impl Messages {
         self.last = get_time();
     }
 
-    fn toggle() -> Rect { Rect::new(8.0, screen_height()-36.0, 72.0, 34.0) }
     fn channel_rect() -> Rect { Rect::new(8.0, screen_height()-84.0, 82.0, 42.0) }
     fn send_rect() -> Rect { Rect::new(screen_width()-90.0, screen_height()-84.0, 82.0, 42.0) }
 
@@ -216,15 +224,15 @@ impl Messages {
             }
             return true;
         }
-        if (self.active && clicked(input, Self::toggle())) || (!self.active && key(KeyCode::Enter) && !exit) {
-            self.focus(!self.active);
+        if !self.active && key(KeyCode::Enter) && !exit {
+            self.focus(true);
             self.scroll = 0;
             return true;
         }
         if !self.active { return false; }
         if key(KeyCode::Escape) { self.focus(false); return true; }
         if key(KeyCode::Tab) || clicked(input, Self::channel_rect()) {
-            self.channel = (self.channel+1)%CHANNELS.len();
+            self.next_channel();
         }
         if input.wheel.1 > 0.0 { self.scroll = (self.scroll+1).min(self.history.len().saturating_sub(1)); }
         if input.wheel.1 < 0.0 { self.scroll = self.scroll.saturating_sub(1); }
@@ -248,18 +256,19 @@ impl Messages {
 
     pub fn draw(&self, ui: &Ui) {
         let bottom = screen_height();
-        if self.active { ui.button(Self::toggle(), "聊天", true); }
         if self.active || (!self.history.is_empty() && get_time()-self.last < 12.0) {
             let width = (screen_width()-16.0).min(610.0);
             let end = bottom - if self.active { 90.0 } else { 44.0 };
+            let size = 17;
+            let height = size as f32+5.0;
             let count = if self.active { 8 } else { 4 };
             let mut y = end;
             for (text,color) in self.history.iter().rev().skip(self.scroll).take(count) {
-                for line in lines(text, (width/10.0) as usize).iter().rev() {
-                    if y <= end-count as f32*22.0 { break; }
-                    y -= 22.0;
-                    draw_rectangle(8.0,y,width,22.0,Color::from_rgba(8,15,26,196));
-                    ui.label(line,14.0,y+17.0,17,*color);
+                for line in ui.wrap(text,width-12.0,size).iter().rev() {
+                    if y <= end-count as f32*height { break; }
+                    y -= height;
+                    draw_rectangle(8.0,y,width,height,Color::from_rgba(8,15,26,196));
+                    ui.label(line,14.0,y+size as f32,size,*color);
                 }
             }
         }

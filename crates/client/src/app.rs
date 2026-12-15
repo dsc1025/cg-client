@@ -44,8 +44,10 @@ pub async fn run(config: Config) {
                 }
             }
             Some(Action::ToggleStats) => {
-                renderer.toggle_stats();
-                log::debug!("Toggled performance overlay");
+                if !scenes.text_focus() {
+                    renderer.toggle_stats();
+                    log::debug!("Toggled performance overlay");
+                }
             }
             None => {}
         }

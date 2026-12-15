@@ -1,0 +1,261 @@
+use cg_core::{coords::Tile,resources::Resources};
+use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
+use crate::{input::FrameInput,network::Connection,ui::{Skin,Ui,WindowFrame,clicked}};
+use super::{bag::Bag,pets::Pets,skills::Skills,status::Status,menu_slot};
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Panel { Status, Skills, Bag, Pets }
+
+const PANELS: [Panel;4] = [Panel::Status,Panel::Skills,Panel::Bag,Panel::Pets];
+const LABELS: [&str;4] = ["状态","技能","物品","宠物"];
+const KEYS: [KeyCode;4] = [KeyCode::W,KeyCode::E,KeyCode::R,KeyCode::A];
+
+#[derive(Default,Deserialize,Serialize)]
+#[serde(default)]
+struct Preferences {
+    warm: bool,
+    skin: Skin,
+    positions: Vec<[f32;2]>,
+}
+
+#[derive(Default)]
+pub(super) struct Desktop {
+    pub status: Status,
+    pub skills: Skills,
+    pub bag: Bag,
+    pub pets: Pets,
+    order: Vec<Panel>,
+    prefs: Preferences,
+    settings: bool,
+    pub(super) quit: bool,
+    frame: WindowFrame,
+    note: String,
+    held: Option<KeyCode>,
+}
+
+impl Desktop {
+    pub fn new() -> Self {
+        let prefs = std::fs::read_to_string("client-ui.toml").ok()
+            .and_then(|s| toml::from_str(&s).ok()).unwrap_or_default();
+        let mut d = Self { prefs, ..Self::default() };
+        for (i,id) in PANELS.into_iter().enumerate() {
+            if let Some([x,y]) = d.prefs.positions.get(i).copied() {
+                if x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0 {
+                    d.window(id).position = Some(vec2(x,y));
+                }
+            }
+        }
+        d
+    }
+
+    fn window(&mut self, id: Panel) -> &mut WindowFrame {
+        match id {
+            Panel::Status => &mut self.status.frame,
+            Panel::Skills => &mut self.skills.frame,
+            Panel::Bag => &mut self.bag.frame,
+            Panel::Pets => &mut self.pets.frame,
+        }
+    }
+
+    fn bounds(&self, id: Panel) -> Rect {
+        match id {
+            Panel::Status => self.status.bounds(),
+            Panel::Skills => self.skills.bounds(),
+            Panel::Bag => self.bag.bounds(),
+            Panel::Pets => self.pets.bounds(),
+        }
+    }
+
+    fn hit(&self, pos: (f32,f32)) -> Option<Panel> {
+        self.order.iter().rev().copied().find(|&id| self.bounds(id).contains(pos.into()))
+    }
+
+    fn front(&mut self, id: Panel) {
+        self.order.retain(|&p| p != id);
+        self.order.push(id);
+    }
+
+    fn close(&mut self, id: Panel) {
+        self.window(id).grab = None;
+        match id {
+            Panel::Status => self.status.hide(),
+            Panel::Skills => self.skills.hide(),
+            Panel::Bag => self.bag.hide(),
+            Panel::Pets => self.pets.open = false,
+        }
+        self.order.retain(|&p| p != id);
+    }
+
+    pub fn close_all(&mut self) {
+        for id in PANELS { self.close(id); }
+        self.settings = false;
+        self.frame.grab = None;
+        self.held = None;
+    }
+
+    pub fn modal(&self) -> bool { self.settings || !self.order.is_empty() }
+    pub fn editing(&self) -> bool { self.settings }
+
+    fn toggle(&mut self, id: Panel) {
+        if self.order.last() == Some(&id) {
+            self.close(id);
+            return;
+        }
+        match id {
+            Panel::Status => self.status.open = true,
+            Panel::Skills => self.skills.open = true,
+            Panel::Bag => self.bag.open = true,
+            Panel::Pets => self.pets.open = true,
+        }
+        self.front(id);
+    }
+
+    fn settings_rect(&self) -> Rect {
+        self.frame.place(Rect::new((screen_width()-406.0)*0.5,(screen_height()-208.0)*0.5,406.0,208.0))
+    }
+
+    fn option(p: Rect,i: usize) -> Rect {
+        Rect::new(p.x+20.0,p.y+64.0+42.0*i as f32,p.w-40.0,34.0)
+    }
+
+    fn save(&mut self) {
+        let positions = PANELS.iter().map(|&id| {
+            self.window(id).position.map_or([-1.0,-1.0],|v| [v.x,v.y])
+        }).collect();
+        self.prefs.positions = positions;
+        self.note = match toml::to_string(&self.prefs) {
+            Ok(s) if std::fs::write("client-ui.toml",s.as_bytes()).is_ok() => "",
+            _ => "自动保存失败，请检查工作目录权限",
+        }.into();
+    }
+
+    fn settings_input(&mut self, input: &FrameInput) {
+        let p = self.settings_rect();
+        if self.frame.drag(input,p,1.0) { return; }
+        if clicked(input,WindowFrame::close(p,1.0)) || input.keys_pressed.contains(&KeyCode::Escape) {
+            self.settings = false;
+            return;
+        }
+        if clicked(input,Self::option(p,0)) {
+            self.prefs.warm ^= true;
+            self.save();
+        } else if clicked(input,Self::option(p,1)) {
+            self.close_all();
+            self.quit = true;
+        }
+    }
+
+    pub fn update(&mut self,input:&FrameInput,connection:&Connection,resources:&mut Resources,
+                  tile:Option<Tile>) -> bool {
+        let key = |k| input.keys_pressed.contains(&k);
+        let down = |k| input.keys_down.contains(&k);
+        let ctrl = down(KeyCode::LeftControl) || down(KeyCode::RightControl);
+        let shift = down(KeyCode::LeftShift) || down(KeyCode::RightShift);
+        if key(KeyCode::F12) && shift { self.close_all(); return true; }
+        if key(KeyCode::F12) && ctrl {
+            for id in PANELS { *self.window(id) = WindowFrame::default(); }
+            self.frame = WindowFrame::default();
+            self.save();
+            return true;
+        }
+        if self.settings { self.settings_input(input); return true; }
+        if self.bag.open { self.bag.prepare(resources); }
+        let top = self.order.last().copied();
+        let moving = top.is_some_and(|id| self.window(id).grab.is_some());
+        let captured = self.bag.dragging() || moving;
+        let hit = self.hit(input.position);
+        if !captured {
+            if key(KeyCode::Enter) && !input.left.pressed && !input.right.pressed { return false; }
+            if ctrl {
+                for (i,k) in KEYS.into_iter().enumerate() {
+                    if key(k) {
+                        self.held = Some(k);
+                        self.toggle(PANELS[i]);
+                        return true;
+                    }
+                }
+            }
+            if self.held.is_some_and(down) { return true; }
+            self.held = None;
+            if key(KeyCode::Escape) && top.is_none() {
+                self.settings = true;
+                return true;
+            }
+            if hit.is_none() && input.position.1 >= screen_height()-38.0 && !key(KeyCode::Escape) {
+                for (i,id) in PANELS.into_iter().enumerate() {
+                    if clicked(input,menu_slot(i)) { self.toggle(id); return true; }
+                }
+                if clicked(input,menu_slot(6)) { self.settings = true; }
+                if self.bag.quick_input(input) {
+                    self.front(Panel::Bag);
+                }
+                if input.left.pressed || input.right.pressed || input.wheel.1 != 0.0 { return true; }
+            }
+            if hit.is_none() && screen_width() >= 680.0 && Rect::new(screen_width()-190.0,8.0,182.0,55.0).contains(input.position.into()) && !key(KeyCode::Escape) {
+                if input.left.pressed { self.toggle(Panel::Status); }
+                return true;
+            }
+            if let Some(id) = hit {
+                if input.left.pressed || input.right.pressed || input.wheel.1 != 0.0 { self.front(id); }
+            }
+        }
+        let Some(id) = self.order.last().copied() else { return ctrl };
+        let (used,open) = match id {
+            Panel::Status => (self.status.update(input,connection),self.status.open),
+            Panel::Skills => (self.skills.update(input,connection,&self.bag,tile.is_some(),self.status.mp()),self.skills.open),
+            Panel::Bag => (self.bag.update(input,connection,tile),self.bag.open),
+            Panel::Pets => (self.pets.update(input,connection),self.pets.open),
+        };
+        if moving && input.left.released { self.save(); }
+        if !open { self.close(id); }
+        used || captured || hit.is_some() || ctrl
+    }
+
+    pub fn themed(&self, ui: &Ui) -> Ui {
+        let mut themed = ui.clone();
+        themed.skin = if self.prefs.warm { Skin::warm() } else { self.prefs.skin };
+        themed
+    }
+
+    pub fn draw(&self, ui: &Ui) {
+        let mut ui = ui.clone();
+        self.status.hud(&ui);
+        let hit = self.hit(mouse_position());
+        ui.interactive = hit.is_none() && !self.settings;
+        for (i,id) in PANELS.into_iter().enumerate() {
+            ui.button_sized(menu_slot(i),LABELS[i],self.order.contains(&id),18);
+        }
+        for (i,label) in ["名片","图鉴"].iter().enumerate() {
+            let r = menu_slot(i+4);
+            ui.label(label,r.x+(r.w-ui.width(label,18))*0.5,r.y+23.0,18,GRAY);
+        }
+        ui.button_sized(menu_slot(6),"系统",false,18);
+        self.bag.draw_quick(&ui);
+        for &id in &self.order {
+            ui.interactive = !self.settings && hit == Some(id);
+            match id {
+                Panel::Status => self.status.draw(&ui),
+                Panel::Skills => self.skills.draw(&ui,&self.bag,self.status.mp()),
+                Panel::Bag => self.bag.draw(&ui),
+                Panel::Pets => self.pets.draw(&ui),
+            }
+        }
+        ui.interactive = true;
+        if self.settings {
+            let p = self.settings_rect();
+            self.frame.draw(&ui,p,1.0,"系统设置",0.0);
+            ui.checkbox(Self::option(p,0),"暖色主题",self.prefs.warm);
+            ui.button(Self::option(p,1),"退出游戏",false);
+            ui.label(&self.note,p.x+20.0,p.y+162.0,17,GOLD);
+            ui.label("Ctrl+F12 复位    Shift+F12 全部关闭",p.x+20.0,p.y+188.0,16,LIGHTGRAY);
+        } else if !self.bag.dragging() && !is_mouse_button_down(MouseButton::Left) {
+            match hit {
+                Some(Panel::Bag) => self.bag.tooltip(&ui),
+                Some(Panel::Skills) => self.skills.tooltip(&ui),
+                Some(Panel::Pets) => self.pets.tooltip(&ui),
+                _ => {}
+            }
+        }
+    }
+}

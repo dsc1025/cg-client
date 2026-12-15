@@ -2,14 +2,31 @@ use macroquad::prelude::*;
 use macroquad::miniquad::window;
 use crate::input::FrameInput;
 
+pub fn scroll_to(input: &FrameInput, track: Rect, last: usize) -> Option<usize> {
+    if !clicked(input,track) || last == 0 { return None; }
+    let offset = ((input.position.1-track.y)/track.h).clamp(0.0,1.0);
+    Some((offset*last as f32).round() as usize)
+}
+
+pub fn list_selection(input: &FrameInput, count: usize, row: impl Fn(usize) -> Rect) -> Option<usize> {
+    (0..count).find(|&i| clicked(input,row(i)))
+}
+
+pub fn page_step(input: &FrameInput, buttons: isize) -> isize {
+    if buttons != 0 { buttons }
+    else if input.wheel.1 > 0.0 || input.keys_pressed.contains(&KeyCode::PageUp) { -1 }
+    else if input.wheel.1 < 0.0 || input.keys_pressed.contains(&KeyCode::PageDown) { 1 }
+    else { 0 }
+}
+
 pub const PADDING: f32 = 20.0;
 const BAR_HEIGHT: f32 = 44.0;
 pub const CONTENT_TOP: f32 = BAR_HEIGHT + PADDING;
 
 #[derive(Default)]
 pub struct WindowFrame {
-    position: Option<Vec2>,
-    grab: Option<Vec2>,
+    pub(super) position: Option<Vec2>,
+    pub(super) grab: Option<Vec2>,
 }
 
 impl WindowFrame {
@@ -41,8 +58,8 @@ impl WindowFrame {
     }
 
     pub fn draw(&self, ui: &Ui, p: Rect, s: f32, title: &str, reserved: f32) {
-        let header = Color::from_rgba(29,53,74,235);
-        let body = Color::from_rgba(12,24,38,204);
+        let header = rgba(ui.skin.header);
+        let body = rgba(ui.skin.body);
         let bar = BAR_HEIGHT*s;
         let radius = (12.0*s).round().min(p.h*0.25);
         for i in 0..radius as i32 {
@@ -54,7 +71,7 @@ impl WindowFrame {
         }
         draw_rectangle(p.x,p.y+radius,p.w,bar-radius,header);
         draw_rectangle(p.x,p.y+bar,p.w,p.h-bar-radius,body);
-        draw_rectangle(p.x,p.y+bar,p.w,1.0,Color::from_rgba(107,193,220,135));
+        draw_rectangle(p.x,p.y+bar,p.w,1.0,rgba(ui.skin.border));
         let close = Self::close(p,s);
         let size = (21.0*s).round().max(1.0) as u16;
         let limit = close.x-p.x-(PADDING+12.0)*s-reserved;
@@ -67,7 +84,7 @@ impl WindowFrame {
         ui.label(&label,p.x+PADDING*s,p.y+29.0*s,size,Color::from_rgba(240,231,201,255));
         let x = close.x+close.w*0.5;
         let y = close.y+close.h*0.5;
-        if close.contains(mouse_position().into()) {
+        if ui.interactive && close.contains(mouse_position().into()) {
             draw_circle(x,y,15.0*s,Color::from_rgba(190,67,70,235));
         }
         let d = 6.0*s;
@@ -103,8 +120,37 @@ impl PanelLayout {
     }
 }
 
+#[derive(Clone,Copy,serde::Serialize,serde::Deserialize)]
+pub struct Skin {
+    header: [u8;4],
+    body: [u8;4],
+    border: [u8;4],
+    button: [u8;4],
+    hover: [u8;4],
+    active: [u8;4],
+}
+
+impl Default for Skin {
+    fn default() -> Self {
+        Self { header:[29,53,74,235], body:[12,24,38,204], border:[107,193,220,135],
+            button:[38,49,65,255], hover:[46,70,95,255], active:[30,108,144,255] }
+    }
+}
+
+impl Skin {
+    pub fn warm() -> Self {
+        Self { header:[83,55,42,235], body:[40,28,22,212], border:[217,172,96,210],
+            button:[81,63,50,255], hover:[117,85,58,255], active:[143,90,45,255] }
+    }
+}
+
+fn rgba([r,g,b,a]: [u8;4]) -> Color { Color::from_rgba(r,g,b,a) }
+
+#[derive(Clone)]
 pub struct Ui {
     font: Option<Font>,
+    pub(super) skin: Skin,
+    pub(super) interactive: bool,
     title_font: Option<Font>,
 }
 
@@ -123,7 +169,7 @@ impl Ui {
         }
         let title_font = std::fs::read("C:/Windows/Fonts/georgiab.ttf").ok()
             .and_then(|bytes| load_ttf_font_from_bytes(&bytes).ok());
-        Self { font, title_font }
+        Self { font, title_font, skin: Skin::default(), interactive: true }
     }
 
     pub fn title(&self, text: &str, y: f32, size: u16, color: Color) {
@@ -144,6 +190,68 @@ impl Ui {
         });
     }
 
+    pub fn spans(&self, x: f32, y: f32, size: u16, parts: &[(&str,Color)]) {
+        let mut left = x;
+        for &(text,color) in parts {
+            self.label(text,left,y,size,color);
+            left += self.width(text,size);
+        }
+    }
+
+    pub fn scrollbar(&self, track: Rect, first: usize, visible: usize, total: usize) {
+        if total <= visible { return; }
+        let h = (track.h*visible as f32/total as f32).max(8.0).min(track.h);
+        let y = track.y+(track.h-h)*first.min(total-visible) as f32/(total-visible) as f32;
+        draw_rectangle(track.x,track.y,track.w,track.h,Color::from_rgba(8,15,24,196));
+        draw_rectangle(track.x,y,track.w,h,SKYBLUE);
+    }
+
+    pub fn progress(&self, p: Rect, fraction: f32, tint: Color) {
+        draw_rectangle(p.x,p.y,p.w,p.h,Color::from_rgba(8,15,24,255));
+        draw_rectangle(p.x,p.y,p.w*fraction.clamp(0.0,1.0),p.h,tint);
+    }
+
+    pub fn checkbox(&self, r: Rect, text: &str, checked: bool) {
+        self.button_sized(r,text,checked,18);
+        draw_rectangle_lines(r.x+10.0,r.y+9.0,16.0,16.0,2.0,WHITE);
+        if checked { draw_rectangle(r.x+14.0,r.y+13.0,8.0,8.0,GOLD); }
+    }
+
+    pub fn wrap(&self, text: &str, width: f32, size: u16) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut line = String::new();
+        let mut used = 0.0;
+        for ch in text.chars() {
+            let mut buf = [0;4];
+            let w = if ch == '\n' { 0.0 } else { self.width(ch.encode_utf8(&mut buf),size) };
+            if ch == '\n' || (!line.is_empty() && used+w > width) {
+                lines.push(std::mem::take(&mut line));
+                used = 0.0;
+            }
+            if ch != '\n' { line.push(ch); used += w; }
+        }
+        lines.push(line);
+        lines
+    }
+
+    pub fn tooltip(&self, title: &str, body: &str) {
+        if !self.interactive { return; }
+        let w = screen_width().min(300.0);
+        let mut rows = self.wrap(title,w-24.0,18);
+        let heading = rows.len();
+        rows.extend(self.wrap(body,w-24.0,18));
+        rows.truncate(((screen_height()-18.0)/23.0) as usize);
+        let h = rows.len() as f32*23.0+18.0;
+        let (mx,my) = mouse_position();
+        let x = (mx+16.0).min(screen_width()-w).max(0.0);
+        let y = if my+h+18.0 <= screen_height() { my+18.0 } else { (my-h-8.0).max(0.0) };
+        draw_rectangle(x,y,w,h,Color::from_rgba(10,18,29,248));
+        draw_rectangle_lines(x,y,w,h,2.0,GOLD);
+        for (i,line) in rows.iter().enumerate() {
+            self.label(line,x+12.0,y+25.0+i as f32*23.0,18,if i<heading { GOLD } else { WHITE });
+        }
+    }
+
     pub fn center(&self, text: &str, y: f32, size: u16, color: Color) {
         self.label(text, (screen_width() - self.width(text, size)) * 0.5, y, size, color);
     }
@@ -153,10 +261,8 @@ impl Ui {
     }
 
     pub fn button_sized(&self, rect: Rect, text: &str, active: bool, size: u16) {
-        let hover = rect.contains(mouse_position().into());
-        let color = if active { Color::from_rgba(30, 108, 144, 255) }
-            else if hover { Color::from_rgba(46, 70, 95, 255) }
-            else { Color::from_rgba(38, 49, 65, 255) };
+        let hover = self.interactive && rect.contains(mouse_position().into());
+        let color = rgba(if active { self.skin.active } else if hover { self.skin.hover } else { self.skin.button });
         draw_rectangle(rect.x, rect.y, rect.w, rect.h, color);
         if hover { draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0, SKYBLUE); }
         self.label(text, rect.x + (rect.w - self.width(text, size)) * 0.5,

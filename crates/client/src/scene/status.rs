@@ -63,13 +63,12 @@ impl Player {
 
 #[derive(Default)]
 pub struct Status {
-    frame: WindowFrame,
+    pub(super) frame: WindowFrame,
     player: Player,
     pub open: bool,
     confirm: Option<usize>,
     pending: Option<f64>,
     notice: String,
-    shortcut: bool,
 }
 
 fn value(n: Option<i32>) -> String {
@@ -113,17 +112,11 @@ impl Status {
         self.confirm = None;
     }
 
+    pub(super) fn bounds(&self) -> Rect { self.frame.place(panel()) }
+
     pub fn update(&mut self, input: &FrameInput, connection: &Connection) -> bool {
         let p = self.frame.place(panel());
         let key = |k| input.keys_pressed.contains(&k);
-        let ctrl = input.keys_down.contains(&KeyCode::LeftControl) || input.keys_down.contains(&KeyCode::RightControl);
-        if !input.keys_down.contains(&KeyCode::W) { self.shortcut = false; }
-        if ctrl && key(KeyCode::W) { self.shortcut = true; }
-        if (ctrl && key(KeyCode::W)) || (!self.open && clicked(input, super::menu_slot(0))) {
-            if self.open { self.hide(); } else { self.open = true; }
-            return true;
-        }
-        if !self.open { return self.shortcut; }
         if self.frame.drag(input,p,1.0) { return true; }
         if clicked(input, WindowFrame::close(p,1.0)) || key(KeyCode::Escape) {
             if self.confirm.is_some() && key(KeyCode::Escape) { self.confirm = None; }
@@ -140,7 +133,14 @@ impl Status {
         } else if self.player.points > 0 && self.pending.is_none() {
             self.confirm = (0..5).find(|&i| clicked(input, plus(p, i)));
         }
-        !self.open || self.shortcut || key(KeyCode::Escape) || p.contains(input.position.into())
+        !self.open || key(KeyCode::Escape) || p.contains(input.position.into())
+    }
+
+    pub(super) fn hud(&self, ui: &Ui) {
+        if screen_width() < 680.0 { return; }
+        for (i,(label,color)) in [("HP",MAROON),("MP",BLUE)].into_iter().enumerate() {
+            self.meter(ui,Rect::new(screen_width()-190.0,8.0+i as f32*29.0,182.0,26.0),i*2,label,color);
+        }
     }
 
     fn meter(&self, ui: &Ui, p: Rect, index: usize, name: &str, tint: Color) {
@@ -150,8 +150,7 @@ impl Status {
             (Some(n), Some(m)) if m > 0 => (n as f32 / m as f32).clamp(0.0, 1.0),
             _ => 0.0,
         };
-        draw_rectangle(p.x,p.y,p.w,p.h,Color::from_rgba(8,15,24,255));
-        draw_rectangle(p.x,p.y,p.w*fraction,p.h,tint);
+        ui.progress(p,fraction,tint);
         ui.label(&format!("{name}   {} / {}",value(current),value(max)),p.x+9.0,p.y+20.0,18,WHITE);
     }
 

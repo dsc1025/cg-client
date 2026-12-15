@@ -18,11 +18,12 @@ struct Item {
 
 #[derive(Default)]
 pub struct Bag {
-    frame: WindowFrame,
+    pub(super) frame: WindowFrame,
     slots: [Option<Item>; END],
     icons: Textures,
     pub open: bool,
     selected: Option<usize>,
+    shortcuts: [Option<usize>; 3],
     drag: Option<(usize, Vec2)>,
     targeting: Option<f64>,
     confirm: bool,
@@ -78,6 +79,15 @@ impl Bag {
         self.reset_selection();
     }
 
+    fn changed(&mut self, slot: usize) {
+        if self.selected == Some(slot) {
+            self.reset_selection();
+        }
+        for key in &mut self.shortcuts {
+            if *key == Some(slot) { *key = None; }
+        }
+    }
+
     pub fn receive(&mut self, op: &str, text: &str, resources: &mut Resources) -> Option<()> {
         match op {
             "rU" => {
@@ -106,7 +116,7 @@ impl Bag {
                     changes.push((slot, item));
                 }
                 for (slot, item) in changes {
-                    if self.selected == Some(slot) { self.reset_selection(); }
+                    self.changed(slot);
                     self.slots[slot] = item;
                 }
             }
@@ -116,7 +126,8 @@ impl Bag {
                 let b = integer(args.next()?)? as usize;
                 if a >= END || b >= END { return None; }
                 self.slots.swap(a,b);
-                if self.selected == Some(a) || self.selected == Some(b) { self.reset_selection(); }
+                self.changed(a);
+                self.changed(b);
             }
             "LY" => {
                 if self.targeting.take().is_some() {
@@ -129,25 +140,58 @@ impl Bag {
         Some(())
     }
 
-    pub fn update(&mut self, input: &FrameInput, connection: &Connection,
-                  resources: &mut Resources, tile: Option<Tile>) -> bool {
-        let key = |k| input.keys_pressed.contains(&k);
-        let was_open = self.open;
-        let ctrl = input.keys_down.contains(&KeyCode::LeftControl) || input.keys_down.contains(&KeyCode::RightControl);
-        if (ctrl && key(KeyCode::R)) || (!self.open && clicked(input,super::menu_slot(2))) {
-            if self.open { self.hide(); return true; }
-            self.reset_selection();
-            self.open = true;
-        } else if !self.open {
-            return false;
+    pub(super) fn bounds(&self) -> Rect { BagLayout::new(&self.frame).panel.bounds }
+
+    pub(super) fn dragging(&self) -> bool { self.drag.is_some() }
+
+    fn quick(i: usize) -> Rect {
+        Rect::new(screen_width()-160.0+50.0*i as f32,screen_height()-36.0,46.0,34.0)
+    }
+
+    fn quick_hit(pos: (f32,f32)) -> Option<usize> {
+        (0..3).find(|&i| screen_width() >= 850.0 && Self::quick(i).contains(pos.into()))
+    }
+
+    pub(super) fn quick_input(&mut self, input: &FrameInput) -> bool {
+        let Some(i) = Self::quick_hit(input.position) else { return false };
+        if input.right.pressed { self.shortcuts[i] = None; }
+        if input.left.pressed {
+            if let Some(slot) = self.shortcuts[i] {
+                self.reset_selection();
+                self.selected = Some(slot);
+                self.open = true;
+                return true;
+            }
         }
-        let layout = BagLayout::new(&self.frame);
-        if self.frame.drag(input,layout.panel.bounds,layout.panel.scale) { return true; }
-        if clicked(input,layout.close) || key(KeyCode::Escape) {
-            if key(KeyCode::Escape) && (self.confirm || self.targeting.is_some()) { self.reset_selection(); }
-            else { self.hide(); }
-            return true;
+        false
+    }
+
+    pub(super) fn draw_quick(&self, ui: &Ui) {
+        if screen_width() < 850.0 { return; }
+        for (i,slot) in self.shortcuts.iter().enumerate() {
+            let item = slot.and_then(|j| self.slots[j].as_ref());
+            let label = item.map_or_else(|| "+".to_owned(),|v| v.name.chars().take(2).collect());
+            ui.button_sized(Self::quick(i),&label,item.is_some(),17);
         }
+    }
+
+    pub(super) fn tooltip(&self, ui: &Ui) {
+        if self.drag.is_some() { return; }
+        if let Some(slot) = BagLayout::new(&self.frame).slot_at(mouse_position()) {
+            if let Some(item) = &self.slots[slot] {
+                ui.tooltip(&item.name,&format!("等级 {}   数量 {}\n{}",item.level,item.count,item.detail));
+            }
+        }
+    }
+
+    fn move_item(&mut self, connection: &Connection, from: usize, to: usize) {
+        self.reset_selection();
+        if let Err(e) = connection.send(format!("yi {} {} -1",number(from as i32),number(to as i32))) {
+            self.notice = e;
+        }
+    }
+
+    pub(super) fn prepare(&mut self, resources: &mut Resources) {
         self.icons.begin();
         for item in self.slots[FIRST..].iter().flatten() {
             if let Some(key) = item.icon { self.icons.prepare(key, resources); }
@@ -156,8 +200,20 @@ impl Bag {
             self.targeting = None;
             self.notice = "目标请求超时".into();
         }
+    }
+
+    pub fn update(&mut self, input: &FrameInput, connection: &Connection,
+                  tile: Option<Tile>) -> bool {
+        let key = |k| input.keys_pressed.contains(&k);
+        let layout = BagLayout::new(&self.frame);
+        if self.frame.drag(input,layout.panel.bounds,layout.panel.scale) { return true; }
+        if clicked(input,layout.close) || key(KeyCode::Escape) {
+            if key(KeyCode::Escape) && (self.confirm || self.targeting.is_some()) { self.reset_selection(); }
+            else { self.hide(); }
+            return true;
+        }
         if !input.left.down && !input.left.released { self.drag = None; }
-        let capture = !was_open || self.drag.is_some() || layout.panel.bounds.contains(input.position.into());
+        let capture = self.drag.is_some() || layout.panel.bounds.contains(input.position.into());
         let hovered = layout.slot_at(input.position);
         if let Some(slot) = hovered {
             if input.left.pressed || input.right.pressed {
@@ -169,13 +225,12 @@ impl Bag {
             }
         }
         if input.left.released {
-            if let (Some((a, _)), Some(b)) = (self.drag.take(), hovered) {
-                if a != b {
-                    self.reset_selection();
-                    if let Err(e) = connection.send(format!("yi {} {} -1",number(a as i32),number(b as i32))) {
-                        self.notice = e;
-                    }
+            if let Some((a,start)) = self.drag.take() {
+                if let Some(b) = hovered.filter(|&b| a != b) {
+                    self.move_item(connection,a,b);
                     return true;
+                } else if start.distance_squared(input.position.into()) >= 16.0 && !layout.panel.bounds.contains(input.position.into()) {
+                    if let Some(i) = Self::quick_hit(input.position) { self.shortcuts[i] = Some(a); }
                 }
             }
         }
@@ -208,7 +263,7 @@ impl Bag {
         let p = layout.panel.bounds;
         let s = layout.panel.scale;
         let font = |size| layout.panel.font_size(size);
-        let hovered = layout.slot_at(mouse_position());
+        let hovered = if ui.interactive { layout.slot_at(mouse_position()) } else { None };
         let used = self.slots[FIRST..].iter().flatten().count();
         self.frame.draw(ui,p,s,&format!("背包    {used} / 20"),0.0);
         for i in FIRST..END {
@@ -240,16 +295,10 @@ impl Bag {
         let size = font(18);
         if let Some(item) = self.selected.and_then(|i| self.slots[i].as_ref()) {
             let text = format!("{}\n等级 {}    数量 {}\n{}",item.name,item.level,item.count,item.detail);
-            let mut y = first_line;
-            let mut line = String::new();
-            for ch in text.chars().chain(std::iter::once('\n')) {
-                if ch == '\n' || ui.width(&line,size)+ui.width(&ch.to_string(),size) > layout.details.w {
-                    ui.label(&line,x,y,size,if y == first_line { GOLD } else { WHITE });
-                    line.clear();
-                    y += 23.0*s;
-                    if y > layout.details.y + layout.details.h { break; }
-                }
-                if ch != '\n' { line.push(ch); }
+            for (i,line) in ui.wrap(&text,layout.details.w,size).iter().enumerate() {
+                let y = first_line + i as f32*23.0*s;
+                if y > layout.details.y + layout.details.h { break; }
+                ui.label(line,x,y,size,if i == 0 { GOLD } else { WHITE });
             }
             if self.targeting.is_none() {
                 ui.button_sized(layout.action,if self.confirm { "确认使用" } else { "对自己使用" },self.confirm,font(21));

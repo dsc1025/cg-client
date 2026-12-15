@@ -35,7 +35,7 @@ impl Skill {
 
 #[derive(Default)]
 pub struct Skills {
-    frame: WindowFrame,
+    pub(super) frame: WindowFrame,
     pub open: bool,
     list: BTreeMap<i32, Skill>,
     selected: Option<i32>,
@@ -53,6 +53,9 @@ fn panel() -> Rect {
     Rect::new((screen_width()-w)*0.5,(screen_height()-440.0)*0.5,w,440.0)
 }
 fn row(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING,p.y+CONTENT_TOP+i as f32*40.0,208.0,36.0) }
+fn scroll_track(p: Rect) -> Rect {
+    Rect::new(p.x+PADDING+212.0,p.y+CONTENT_TOP,8.0,316.0)
+}
 fn action(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-120.0,p.y+p.h-PADDING-38.0,120.0,38.0) }
 fn arrow(p: Rect, y: f32, right: bool) -> Rect {
     let x = if y == 388.0 { if right { PADDING+168.0 } else { PADDING } }
@@ -160,16 +163,12 @@ impl Skills {
         self.list.keys().position(|s| Some(*s) == self.selected).unwrap_or(0) / PAGE
     }
 
+    pub(super) fn bounds(&self) -> Rect { self.frame.place(panel()) }
+
     pub fn update(&mut self, input: &FrameInput, connection: &Connection, bag: &Bag,
                   stationary: bool, mp: Option<i32>) -> bool {
         let p = self.frame.place(panel());
         let key = |k| input.keys_pressed.contains(&k);
-        let ctrl = input.keys_down.contains(&KeyCode::LeftControl) || input.keys_down.contains(&KeyCode::RightControl);
-        if (ctrl && key(KeyCode::E)) || (!self.open && clicked(input,super::menu_slot(1))) {
-            if self.open { self.hide(); } else { self.open = true; }
-            return true;
-        }
-        if !self.open { return false; }
         if self.frame.drag(input,p,1.0) { return true; }
         if clicked(input,WindowFrame::close(p,1.0)) || key(KeyCode::Escape) {
             if key(KeyCode::Escape) && self.confirm { self.confirm = false; }
@@ -184,10 +183,13 @@ impl Skills {
         let step = |y| if clicked(input,arrow(p,y,false)) { -1isize }
             else if clicked(input,arrow(p,y,true)) { 1 } else { 0 };
         let page = self.page();
-        if self.list.len() > PAGE && step(388.0) != 0 {
-            let next = page.saturating_add_signed(step(388.0)).min((self.list.len()-1)/PAGE);
+        let turn = crate::ui::page_step(input,step(388.0));
+        let last = self.list.len().saturating_sub(1)/PAGE;
+        let jump = crate::ui::scroll_to(input,scroll_track(p),last);
+        if last > 0 && (turn != 0 || jump.is_some()) {
+            let next = jump.unwrap_or_else(|| page.saturating_add_signed(turn).min(last));
             self.select(self.list.keys().nth(next*PAGE).copied());
-        } else if let Some(i) = (0..PAGE).find(|&i| clicked(input,row(p,i))) {
+        } else if let Some(i) = crate::ui::list_selection(input,PAGE,|i| row(p,i)) {
             if let Some(&s) = self.list.keys().nth(page*PAGE+i) { self.select(Some(s)); }
         }
         let Some(slot) = self.selected else { return true };
@@ -230,6 +232,19 @@ impl Skills {
         if self.target.is_some() { self.confirm = false; }
     }
 
+    pub(super) fn tooltip(&self, ui: &Ui) {
+        let p = self.bounds();
+        for (i,skill) in self.list.values().skip(self.page()*PAGE).take(PAGE).enumerate() {
+            if row(p,i).contains(mouse_position().into()) {
+                let mut body = format!("等级 {} / {}    经验 {} / {}",skill.level,skill.limit,skill.exp,skill.next);
+                if let Some(tech) = skill.techs.first() {
+                    body.push_str(&format!("\n{}   MP {}\n{}",tech.name,tech.cost,tech.description));
+                }
+                ui.tooltip(&skill.name,&body);
+            }
+        }
+    }
+
     pub fn draw(&self, ui: &Ui, bag: &Bag, mp: Option<i32>) {
         if !self.open { return; }
         let p = self.frame.place(panel());
@@ -245,6 +260,7 @@ impl Skills {
         };
         if self.list.len() > PAGE {
             arrows(388.0);
+            ui.scrollbar(scroll_track(p),page,1,self.list.len().div_ceil(PAGE));
             ui.label(&format!("{} / {}",page+1,self.list.len().div_ceil(PAGE)),p.x+PADDING+80.0,p.y+411.0,18,WHITE);
         }
         for (i,(&slot,skill)) in self.list.iter().skip(page*PAGE).take(PAGE).enumerate() {
@@ -265,18 +281,12 @@ impl Skills {
         arrows(140.0);
         let name: String = tech.name.chars().take(((w-100.0)/18.0) as usize).collect();
         ui.label(&name,x+50.0,p.y+163.0,18,WHITE);
-        ui.label(&format!("招式 {}/{}    等级 {}    MP {}",self.index+1,skill.techs.len(),tech.level,tech.cost),
-            x,p.y+198.0,18,SKYBLUE);
-        let mut line = String::new();
-        let mut y = p.y+228.0;
-        for ch in tech.description.chars().chain(std::iter::once('\n')) {
-            if ch == '\n' || ui.width(&line,17)+ui.width(&ch.to_string(),17) > w {
-                ui.label(&line,x,y,17,LIGHTGRAY);
-                line.clear();
-                y += 22.0;
-                if y > p.y+320.0 { break; }
-            }
-            if ch != '\n' { line.push(ch); }
+        ui.spans(x,p.y+198.0,18,&[
+            (&format!("招式 {}/{}    等级 {}    ",self.index+1,skill.techs.len(),tech.level),SKYBLUE),
+            (&format!("MP {}",tech.cost),if mp.is_some_and(|n| n < tech.cost) { ORANGE } else { WHITE }),
+        ]);
+        for (i,line) in ui.wrap(&tech.description,w,17).iter().take(5).enumerate() {
+            ui.label(line,x,p.y+228.0+i as f32*22.0,17,LIGHTGRAY);
         }
         if skill.item_target() {
             arrows(330.0);

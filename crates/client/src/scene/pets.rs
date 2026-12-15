@@ -40,13 +40,12 @@ impl Pet {
 
 #[derive(Default)]
 pub struct Pets {
-    frame: WindowFrame,
+    pub(super) frame: WindowFrame,
     slots: [Option<Pet>; 5],
     selected: usize,
     pub open: bool,
     notice: String,
     pending: Option<(i32,f64)>,
-    shortcut: bool,
     detailed: bool,
     show_skills: bool,
 }
@@ -124,18 +123,10 @@ impl Pets {
         Some(())
     }
 
+    pub(super) fn bounds(&self) -> Rect { self.frame.place(panel()) }
+
     pub fn update(&mut self, input: &FrameInput, connection: &Connection) -> bool {
         let p = self.frame.place(panel());
-        let ctrl = input.keys_down.contains(&KeyCode::LeftControl) || input.keys_down.contains(&KeyCode::RightControl);
-        if !input.keys_down.contains(&KeyCode::A) { self.shortcut = false; }
-        let key = ctrl && input.keys_pressed.contains(&KeyCode::A);
-        if key || (!self.open && clicked(input,super::menu_slot(3))) {
-            self.shortcut = key;
-            self.open = !self.open;
-            self.show_skills = false;
-            return true;
-        }
-        if !self.open { return self.shortcut; }
         if !(input.left.pressed && (skills(p).contains(input.position.into()) || details(p).contains(input.position.into())))
             && self.frame.drag(input,p,1.0) { return true; }
         if clicked(input,skills(p)) {
@@ -150,17 +141,17 @@ impl Pets {
             return true;
         }
         if let Some((_,start)) = self.pending {
-            if get_time()-start < 6.0 { return self.shortcut || p.contains(input.position.into()); }
+            if get_time()-start < 6.0 { return p.contains(input.position.into()); }
             self.pending = None;
             self.notice = "状态未确认".into();
         }
-        for i in 0..5 {
-            if self.slots[i].is_some() && clicked(input,row(p,i)) {
+        if let Some(i) = crate::ui::list_selection(input,5,|i| row(p,i)) {
+            if self.slots[i].is_some() {
                 self.selected = i;
                 self.notice.clear();
             }
         }
-        let Some(pet) = &self.slots[self.selected] else { return true };
+        let Some(pet) = &self.slots[self.selected] else { return p.contains(input.position.into()) };
         if let Some(i) = (0..4).find(|&i| clicked(input,state(p,i))) {
             if pet.values[24] & 15 == i as i32 { return true; }
             let mut states = self.slots.each_ref().map(|s| s.as_ref().map_or(0,|p| p.values[24]));
@@ -180,7 +171,25 @@ impl Pets {
                 }
             }
         }
-        self.shortcut || p.contains(input.position.into())
+        p.contains(input.position.into())
+    }
+
+    pub(super) fn tooltip(&self, ui: &Ui) {
+        let Some(pet) = &self.slots[self.selected] else { return };
+        if self.detailed && !self.show_skills { return; }
+        let p = self.bounds();
+        let x = p.x+PADDING+210.0;
+        let w = p.w-210.0-2.0*PADDING;
+        for (i,(_,name,cost,_)) in pet.skills.iter().enumerate() {
+            let area = if self.show_skills {
+                Rect::new(x,p.y+85.0+i as f32*27.0,w,27.0)
+            } else {
+                Rect::new(x+(i/5) as f32*w*0.5,p.y+238.0+(i%5) as f32*24.0,w*0.5,24.0)
+            };
+            if area.contains(mouse_position().into()) {
+                ui.tooltip(name,&format!("{}    消耗 MP {}",pet.label(),cost));
+            }
+        }
     }
 
     pub fn draw(&self, ui: &Ui) {

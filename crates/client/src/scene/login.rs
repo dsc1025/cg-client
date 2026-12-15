@@ -1,7 +1,7 @@
 use macroquad::{prelude::*, miniquad::window};
 use cg_core::resources::Resources;
 use crate::{audio::Audio, input::FrameInput, network::{Connection, integer, number}, ui::{clicked, Edit, Ui}};
-use super::{assets::Effects, bag::Bag, messages::Messages, pets::Pets, skills::Skills, status::Status, world::{Battle, Online}};
+use super::{assets::Effects, desktop::Desktop, messages::Messages, world::{Battle, Online}};
 
 struct Role {
     label: String,
@@ -30,10 +30,7 @@ pub struct Login {
     world: Option<Online>,
     map_revision: usize,
     messages: Messages,
-    status: Status,
-    bag: Bag,
-    skills: Skills,
-    pets: Pets,
+    desktop: Desktop,
     battle: Battle,
 }
 
@@ -51,10 +48,7 @@ impl Login {
             map_revision: 0,
             last_clock: 0.0, entered_at: 0.0,
             messages: Messages::default(),
-            status: Status::default(),
-            bag: Bag::default(),
-            skills: Skills::default(),
-            pets: Pets::default(),
+            desktop: Desktop::new(),
             battle: Battle::default(),
         }
     }
@@ -75,9 +69,12 @@ impl Login {
         self.battle.active || self.world.as_ref().is_none_or(Online::ready)
     }
 
+    pub fn text_focus(&self) -> bool { self.editing() || self.messages.editing() || self.desktop.editing() }
+
+    pub fn in_world(&self) -> bool { self.world.is_some() }
+
     pub fn modal(&self) -> bool {
-        self.messages.modal() || self.status.open || self.bag.open || self.skills.open ||
-            self.pets.open || self.battle.active
+        self.messages.modal() || self.desktop.modal() || self.battle.active
     }
 
     fn wait(&mut self, state: State, message: &str) {
@@ -130,49 +127,40 @@ impl Login {
                 self.wait(State::Loading, "正在加载地图");
             }
             "PudO" => self.player = integer(code),
-            "aPc" | "UU" | "jv" | "kg" => self.status.receive(op, rest),
+            "aPc" | "UU" | "jv" | "kg" => self.desktop.status.receive(op, rest),
             "IsSy" | "AU" | "OBee" => {
-                if self.pets.receive(op,rest).is_none() { log::warn!("Invalid pet packet {op}"); }
+                if self.desktop.pets.receive(op,rest).is_none() { log::warn!("Invalid pet packet {op}"); }
             }
             "LYIm" | "Gn" if self.world.is_some() => {
                 let was_active = self.battle.active;
                 if self.battle.receive(op,rest,resources).is_none() { log::warn!("Invalid battle packet {op}"); }
                 if self.battle.active && !was_active {
-                    self.status.hide();
-                    self.bag.hide();
-                    self.skills.hide();
-                    self.pets.open = false;
+                    self.desktop.close_all();
                     self.messages.change_map();
                     if let Some(world) = &mut self.world { world.interrupt_walk(); }
                 }
             }
             "cNE" | "Rspn" | "JgO" => {
-                if self.skills.receive(op, rest).is_none() {
+                if self.desktop.skills.receive(op, rest).is_none() {
                     log::warn!("Invalid skill packet {op}");
                 }
             }
             "rU" | "vWpn" | "LY" => {
-                if op != "LY" { self.skills.inventory_changed(); }
-                if self.bag.receive(op, rest, resources).is_none() {
+                if op != "LY" { self.desktop.skills.inventory_changed(); }
+                if self.desktop.bag.receive(op, rest, resources).is_none() {
                     log::warn!("Invalid inventory packet {op}");
                 }
             }
             "zdr" => self.messages.receive(rest),
             "BZ" => if let Some(world) = &mut self.world {
-                self.pets.open = false;
-                self.status.hide();
-                self.bag.hide();
-                self.skills.hide();
+                self.desktop.close_all();
                 world.open_dialog(rest, &mut self.messages);
             },
             "GmNM" if matches!(self.state, State::Loading | State::Playing) => {
                 let image = self.roles[self.selected].image;
-                self.pets.open = false;
+                self.desktop.close_all();
                 self.battle = Battle::default();
                 self.messages.change_map();
-                self.status.hide();
-                self.bag.hide();
-                self.skills.hide();
                 let next = Online::new(rest, self.player.ok_or("缺少玩家编号")?, image, resources, audio, connection)?;
                 self.world = Some(next);
                 self.map_revision = self.map_revision.wrapping_add(1);
@@ -240,17 +228,14 @@ impl Login {
                 self.last_clock = get_time();
             }
             if self.battle.active {
-                return self.battle.update(input,connection,&self.skills,&self.pets,resources,dt,effects);
+                return self.battle.update(input,connection,&self.desktop.skills,&self.desktop.pets,resources,dt,effects);
             }
             let panel_input = if revision != self.map_revision || !world.ready() {
                 true
             } else if self.messages.modal() {
                 false
             } else {
-                (!self.pets.open && !self.skills.open && !self.bag.open && self.status.update(input, connection)) ||
-                (!self.status.open && !self.pets.open && !self.skills.open && self.bag.update(input, connection, resources, world.stationary_tile())) ||
-                (!self.status.open && !self.bag.open && !self.pets.open && self.skills.update(input, connection, &self.bag, world.stationary_tile().is_some(), self.status.mp())) ||
-                (!self.status.open && !self.bag.open && !self.skills.open && self.pets.update(input,connection))
+                self.desktop.update(input,connection,resources,world.stationary_tile())
             };
             world.update(dt, input, resources, effects, connection, &mut self.messages, panel_input)?;
         } else if self.state == State::Choose {
@@ -271,6 +256,8 @@ impl Login {
         }
         Ok(())
     }
+
+    pub fn take_quit(&mut self) -> bool { std::mem::take(&mut self.desktop.quit) }
 
     pub fn request_leave(&mut self) -> bool {
         match self.state {
@@ -303,10 +290,7 @@ impl Login {
             self.connection = None;
             self.world = None;
             self.messages = Messages::default();
-            self.status = Status::default();
-            self.bag = Bag::default();
-            self.skills = Skills::default();
-            self.pets = Pets::default();
+            self.desktop = Desktop::new();
             self.battle = Battle::default();
             self.player = None;
             self.state = State::Form;
@@ -321,18 +305,14 @@ impl Login {
     pub fn draw(&self, ui: &Ui, resources: &Resources) {
         if let Some(world) = &self.world {
             if self.battle.active && self.state == State::Playing {
-                self.battle.draw(ui,&self.skills,&self.pets);
+                self.battle.draw(ui,&self.desktop.skills,&self.desktop.pets);
                 return;
             }
+            let themed = self.desktop.themed(ui);
+            let ui = &themed;
             world.draw(ui, resources, &self.messages);
             if !self.messages.modal() && self.state == State::Playing {
-                if !self.status.open && !self.skills.open && !self.bag.open && !self.pets.open {
-                    super::draw_menu(ui);
-                }
-                if !self.pets.open && !self.skills.open && !self.bag.open { self.status.draw(ui); }
-                if !self.pets.open && !self.skills.open && !self.status.open { self.bag.draw(ui); }
-                if self.skills.open { self.skills.draw(ui, &self.bag, self.status.mp()); }
-                if !self.skills.open && !self.status.open && !self.bag.open { self.pets.draw(ui); }
+                self.desktop.draw(ui);
             }
             if !self.message.is_empty() { ui.center(&self.message, screen_height() * 0.5, 26, GOLD); }
             return;
