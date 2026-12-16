@@ -362,12 +362,16 @@ impl Edit {
     }
 
     pub fn draw(&self, ui: &Ui, rect: Rect, focused: bool, secret: bool) {
+        self.draw_field(ui, rect, focused, secret, None);
+    }
+
+    fn draw_field(&self, ui: &Ui, rect: Rect, focused: bool, secret: bool, chat: Option<&ChatEdit>) {
         draw_rectangle(rect.x, rect.y, rect.w, rect.h, Color::from_rgba(12, 19, 29, 255));
         draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0, if focused { SKYBLUE } else { GRAY });
         let (text, cursor) = if secret {
             ("*".repeat(self.value.chars().count()), self.value[..self.cursor].chars().count())
         } else { (self.value.clone(), self.cursor) };
-        let mut start = 0;
+        let mut start = chat.and_then(|c| c.stops.borrow().first().map(|s| s.0)).unwrap_or(0).min(cursor);
         while start < cursor && ui.width(&text[start..cursor], 22) > rect.w - 24.0 {
             start += text[start..].chars().next().unwrap().len_utf8();
         }
@@ -375,11 +379,132 @@ impl Edit {
         while end > cursor && ui.width(&text[start..end], 22) > rect.w - 24.0 {
             end -= text[..end].chars().next_back().unwrap().len_utf8();
         }
+        if let Some(chat) = chat {
+            let mut stops = chat.stops.borrow_mut();
+            stops.clear();
+            let mut x = rect.x + 10.0;
+            for (i, c) in text[start..end].char_indices() {
+                stops.push((start+i, x));
+                x += ui.width(c.encode_utf8(&mut [0; 4]), 22);
+            }
+            stops.push((end, x));
+            let left = chat.anchor.min(cursor).max(start);
+            let right = chat.anchor.max(cursor).min(end);
+            if left < right {
+                let x = rect.x + 10.0 + ui.width(&text[start..left], 22);
+                draw_rectangle(x, rect.y+7.0, ui.width(&text[left..right], 22), 28.0, Color::from_rgba(37,109,162,230));
+            }
+        }
         ui.label(&text[start..end], rect.x + 10.0, rect.y + 28.0, 22, WHITE);
         if focused {
             let x = rect.x + 11.0 + ui.width(&text[start..cursor], 22);
             if get_time().fract() < 0.6 { draw_rectangle(x, rect.y + 10.0, 2.0, 22.0, SKYBLUE); }
             if !secret { window::set_ime_position(x as i32, (rect.y + rect.h) as i32); }
         }
+    }
+}
+
+#[derive(Default)]
+pub struct ChatEdit {
+    field: Edit,
+    anchor: usize,
+    dragging: bool,
+    stops: std::cell::RefCell<Vec<(usize, f32)>>,
+}
+
+impl ChatEdit {
+    pub fn text(&self) -> &str { &self.field.value }
+
+    pub fn blur(&mut self) {
+        self.dragging = false;
+        self.anchor = self.field.cursor;
+    }
+
+    pub fn draw(&self, ui: &Ui, rect: Rect) {
+        self.field.draw_field(ui, rect, true, false, Some(self));
+    }
+
+    fn mouse_cursor(&self, x: f32) -> usize {
+        let stops = self.stops.borrow();
+        let Some(&(first,left)) = stops.first() else { return self.field.cursor };
+        if x < left && self.dragging {
+            return self.text()[..first].char_indices().next_back().map_or(0, |(i,_)| i);
+        }
+        for pair in stops.windows(2) {
+            if x < (pair[0].1 + pair[1].1) * 0.5 { return pair[0].0; }
+        }
+        let &(last,right) = stops.last().unwrap();
+        if x > right && self.dragging {
+            return last + self.text()[last..].chars().next().map_or(0, char::len_utf8);
+        }
+        last
+    }
+
+    fn replace(&mut self, text: &str) {
+        self.stops.get_mut().clear();
+        let start = self.anchor.min(self.field.cursor);
+        let end = self.anchor.max(self.field.cursor);
+        let remaining = self.text()[..start].chars().count() + self.text()[end..].chars().count();
+        let limit = text.char_indices().nth(254usize.saturating_sub(remaining)).map_or(text.len(), |(i,_)| i);
+        self.field.value.replace_range(start..end, &text[..limit]);
+        self.field.cursor = start + limit;
+        self.anchor = self.field.cursor;
+    }
+
+    pub fn update(&mut self, input: &FrameInput, rect: Rect) -> bool {
+        let key = |k| input.keys_pressed.contains(&k);
+        let down = |k| input.keys_down.contains(&k);
+        let shift = down(KeyCode::LeftShift) || down(KeyCode::RightShift);
+        if clicked(input, rect) {
+            self.field.cursor = self.mouse_cursor(input.position.0);
+            if !shift { self.anchor = self.field.cursor; }
+            self.dragging = true;
+        } else if self.dragging && (input.left.down || input.left.released) {
+            self.field.cursor = self.mouse_cursor(input.position.0);
+        }
+        if !input.left.down { self.dragging = false; }
+
+        let cursor = self.field.cursor;
+        let selection = self.anchor.min(cursor)..self.anchor.max(cursor);
+        if down(KeyCode::LeftControl) || down(KeyCode::RightControl) {
+            if key(KeyCode::A) {
+                self.anchor = 0;
+                self.field.cursor = self.text().len();
+            } else if key(KeyCode::C) || key(KeyCode::X) {
+                if !selection.is_empty() {
+                    let selected = &self.text()[selection];
+                    window::clipboard_set(selected);
+                    if key(KeyCode::X) && window::clipboard_get().as_deref() == Some(selected) {
+                        self.replace("");
+                    }
+                }
+            } else if key(KeyCode::V) {
+                if let Some(text) = window::clipboard_get() {
+                    let line: String = text.chars().filter(|&c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
+                        .take(254).collect();
+                    if !line.is_empty() { self.replace(&line); }
+                }
+            } else { return false; }
+            self.dragging = false;
+            return true;
+        }
+        if key(KeyCode::Backspace) || key(KeyCode::Delete) {
+            if selection.is_empty() {
+                self.stops.get_mut().clear();
+                self.field.update(input, 254);
+                self.anchor = self.field.cursor;
+            } else { self.replace(""); }
+        } else if key(KeyCode::Left) || key(KeyCode::Right) || key(KeyCode::Home) || key(KeyCode::End) {
+            if !shift && !selection.is_empty() && (key(KeyCode::Left) || key(KeyCode::Right)) {
+                self.field.cursor = if key(KeyCode::Left) { selection.start } else { selection.end };
+            } else {
+                if !input.text.is_empty() { self.stops.get_mut().clear(); }
+                self.field.update(input, 254);
+            }
+            if !shift { self.anchor = self.field.cursor; }
+        } else if !input.text.is_empty() {
+            self.replace(&input.text);
+        }
+        false
     }
 }

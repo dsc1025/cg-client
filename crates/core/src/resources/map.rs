@@ -102,7 +102,17 @@ impl Resources {
 
     fn map_cut(&self, id: u32) -> Option<PathBuf> {
         let name = format!("{id}.cut");
-        self.files.keys().find(|p| p.file_name().and_then(|s| s.to_str()) == Some(name.as_str())).cloned()
+        self.files.keys().find(|p| p.file_name().and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case(&name))).cloned()
+    }
+
+    pub fn automap(&self, id: u32, width: i32, height: i32) -> Option<Vec<u8>> {
+        if width <= 0 || height <= 0 { return None; }
+        let size = (width as usize).checked_mul(height as usize)?.checked_mul(3)?;
+        let name = format!("{id}.aut");
+        let (path, _) = self.files.iter().find(|(p, len)| **len == size as u64 &&
+            p.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(&name)))?;
+        fs::read(path).ok().filter(|bytes| bytes.len() == size)
     }
 
     pub fn empty_map(&self, id: u32, width: i32, height: i32) -> Map {

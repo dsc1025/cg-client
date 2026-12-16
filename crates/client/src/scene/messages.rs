@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use macroquad::{miniquad::window, prelude::*};
 use cg_core::coords::Tile;
 use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
-use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, Edit, clicked}};
+use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, ChatEdit, clicked}};
 
 const CHANNELS: [(&str, &str); 5] = [
     ("附近", ""), ("家族", "/G "), ("职业", "/J "), ("新手", "/N "), ("私聊", "/W "),
@@ -156,7 +156,7 @@ impl Dialog {
 pub struct Messages {
     dialog: Option<Dialog>,
     history: VecDeque<(String, Color)>,
-    edit: Edit,
+    edit: ChatEdit,
     channel: usize,
     active: bool,
     scroll: usize,
@@ -177,6 +177,7 @@ impl Messages {
 
     fn focus(&mut self, active: bool) {
         self.active = active;
+        if !active { self.edit.blur(); }
         self.error.clear();
         window::set_ime_enabled(active);
     }
@@ -214,6 +215,7 @@ impl Messages {
     }
 
     fn channel_rect() -> Rect { Rect::new(8.0, screen_height()-84.0, 82.0, 42.0) }
+    fn edit_rect() -> Rect { Rect::new(94.0,screen_height()-84.0,(screen_width()-188.0).max(40.0),42.0) }
     fn send_rect() -> Rect { Rect::new(screen_width()-90.0, screen_height()-84.0, 82.0, 42.0) }
 
     pub fn update(&mut self, input: &FrameInput, tile: Tile, exit: bool, connection: &Connection) -> bool {
@@ -243,9 +245,9 @@ impl Messages {
         }
         if input.wheel.1 > 0.0 { self.scroll = (self.scroll+1).min(self.history.len().saturating_sub(1)); }
         if input.wheel.1 < 0.0 { self.scroll = self.scroll.saturating_sub(1); }
-        self.edit.update(input, 254);
+        if self.edit.update(input, Self::edit_rect()) { return true; }
         if (key(KeyCode::Enter) && input.text.is_empty()) || clicked(input, Self::send_rect()) {
-            let text = self.edit.value.trim();
+            let text = self.edit.text().trim();
             if !text.is_empty() {
                 if self.channel == 4 && !text.contains(' ') {
                     self.error = "私聊请输入角色名、空格和消息".into();
@@ -254,7 +256,7 @@ impl Messages {
                 let body = format!("{}{text}", CHANNELS[self.channel].1);
                 if let Err(e) = connection.chat(tile.x, tile.y, &body) { self.error = e; return true; }
             }
-            self.edit = Edit::default();
+            self.edit = ChatEdit::default();
             self.scroll = 0;
             self.focus(false);
         }
@@ -282,7 +284,7 @@ impl Messages {
         if self.active {
             ui.button(Self::channel_rect(), CHANNELS[self.channel].0, true);
             ui.button(Self::send_rect(),"发送",true);
-            self.edit.draw(ui,Rect::new(94.0,bottom-84.0,(screen_width()-188.0).max(40.0),42.0),true,false);
+            self.edit.draw(ui,Self::edit_rect());
             let hint = match self.channel {
                 2 => "职业频道每条消耗 1 金币    Tab 切换频道    Enter 发送    Esc 收起",
                 4 => "私聊格式  角色名 消息    Tab 切换频道    Enter 发送    Esc 收起",

@@ -37,14 +37,15 @@ impl MapCache {
         Ok(lock)
     }
 
-    pub fn open(server: &str, header: &[i32; 12], resources: &mut Resources) -> (Option<Self>, Map) {
+    pub fn open(server: &str, header: &[i32; 12], resources: &mut Resources, art: u32) -> (Option<Self>, Map) {
         let [group, floor, width, height, ..] = *header;
         let id = floor as u32;
         let mut cache = map_path(server,header).map(|path| Self { path, file: None, missing: false });
         if let Some(c) = &mut cache {
-            let loaded = c.lock().and_then(|_lock| resources.load_cached_map(&c.path, id, width, height));
+            let loaded = c.lock().and_then(|_lock| resources.load_cached_map(&c.path, art, width, height));
             match loaded {
-                Ok(map) => {
+                Ok(mut map) => {
+                    map.id = id;
                     match OpenOptions::new().write(true).open(&c.path) {
                         Ok(file) => c.file = Some(file),
                         Err(e) => {
@@ -58,10 +59,11 @@ impl MapCache {
                 Err(e) => log::warn!("Ignoring map cache {}: {e}", c.path.display()),
             }
         }
-        let map = resources.maps.iter().position(|m| group == 0 && m.id == id)
+        let mut map = resources.maps.iter().position(|m| group == 0 && art == id && m.id == id)
             .and_then(|i| resources.load_map(i).ok())
             .filter(|m| m.width == width && m.height == height)
-            .unwrap_or_else(|| resources.empty_map(id, width, height));
+            .unwrap_or_else(|| resources.empty_map(art, width, height));
+        map.id = id;
         (cache, map)
     }
 

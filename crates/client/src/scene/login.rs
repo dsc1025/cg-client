@@ -204,6 +204,7 @@ impl Login {
                 }
                 self.resume_role = self.roles.get(self.selected).map(|role| role.registration);
                 self.world = None;
+                resources.select_world_palette(0);
                 self.player = None;
                 self.messages = Messages::default();
                 self.desktop = Desktop::new();
@@ -361,6 +362,7 @@ impl Login {
                 world.open_dialog(rest, &mut self.messages);
             },
             "GmNM" if matches!(self.state, State::Loading | State::Playing) => {
+                if self.world.is_none() { resources.select_world_palette(0); }
                 let image = self.roles[self.selected].image;
                 self.desktop.close_all();
                 self.battle = Battle::default();
@@ -625,6 +627,7 @@ impl Login {
             let saving = self.saving();
             self.connection = None;
             self.world = None;
+            resources.select_world_palette(0);
             self.roles.clear();
             self.selected = 0;
             effects.pending.clear();

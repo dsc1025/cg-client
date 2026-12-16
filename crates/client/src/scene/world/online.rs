@@ -118,12 +118,14 @@ impl Online {
     pub fn new(text: &str, player: i32, image: u32, resources: &mut Resources, audio: &mut Audio,
                connection: &Connection, server: &str, account: &str, role: i32) -> Result<Self, String> {
         let header = numbers(text)?;
-        let [group, floor, width, height, x, y, _, _, _, music, _, sequence] = header;
+        let [group, floor, width, height, x, y, _, _, extended, music, source, sequence] = header;
         let area = i64::from(width) * i64::from(height);
         if !(1..=4_000_000).contains(&area) || !(0..width).contains(&x) || !(0..height).contains(&y)
             || floor < 0 || !(0..6).contains(&group) { return Err("地图尺寸或坐标无效".into()); }
-        let (cache, map) = map_cache::MapCache::open(server, &header, resources);
-        let minimap = MiniMap::new(&map, map_cache::exploration_path(server,&header,account,role));
+        let art = if extended != 0 && source > 0 { source } else { floor } as u32;
+        let (cache, map) = map_cache::MapCache::open(server, &header, resources, art);
+        let automap = if extended != 0 { resources.automap(art, width, height) } else { None };
+        let minimap = MiniMap::new(&map, map_cache::exploration_path(server,&header,account,role), automap);
         let pos = Tile { x, y };
         let mut camera = Camera::default();
         camera.focus(pos.center());
@@ -215,6 +217,13 @@ impl Online {
 
     pub fn packet(&mut self, op: &str, rest: &str, resources: &mut Resources, connection: &Connection) -> Result<(), String> {
         match op {
+            "bJg" => {
+                let [palette, _duration] = numbers(rest)?;
+                if resources.select_world_palette(palette) {
+                    self.level.textures = Textures::default();
+                    self.minimap.palette_changed();
+                }
+            }
             "TeD" => self.name = rest.replace("\\z", "|").replace("\\c", ",").replace("\\y", "\\"),
             "aBS" => self.region(rest, resources)?,
             "jmb" if self.warp.is_none() => {

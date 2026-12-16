@@ -105,6 +105,18 @@ impl Resources {
         self.palettes.get(self.active_palette).map_or("None", |p| p.0.as_str())
     }
 
+    pub fn select_world_palette(&mut self, id: i32) -> bool {
+        const SUFFIXES: &[&str] = &[
+            "00","01","02","03","04","05","06","07","08","09","10","11","12","13","14","15",
+            "opA","opB","opC","black","white","logo00","logo01","logo02J","idpass","opDJ",
+            "logo02","opAex","opBex","ld2","ssv2","tiex","tiv2_1","tiv2_2","e_s","logo02cn",
+            "logo36cn","logo37cn","10","06","08","04","14","15","e_s",
+        ];
+        let Some(suffix) = SUFFIXES.get(id as usize) else { return false };
+        let previous = self.active_palette;
+        self.select_palette(&format!("palet_{suffix}.cgp")) && self.active_palette != previous
+    }
+
     pub fn select_palette(&mut self, name: &str) -> bool {
         let Some(index) = self.palettes.iter().position(|p| p.0.eq_ignore_ascii_case(name)) else {
             return false;
