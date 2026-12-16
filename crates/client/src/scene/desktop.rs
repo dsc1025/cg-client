@@ -83,7 +83,7 @@ impl Desktop {
             Panel::Status => self.status.hide(),
             Panel::Skills => self.skills.hide(),
             Panel::Bag => self.bag.hide(),
-            Panel::Pets => self.pets.open = false,
+            Panel::Pets => self.pets.hide(),
         }
         self.order.retain(|&p| p != id);
     }
@@ -96,7 +96,7 @@ impl Desktop {
     }
 
     pub fn modal(&self) -> bool { self.settings || !self.order.is_empty() }
-    pub fn editing(&self) -> bool { self.settings }
+    pub fn editing(&self) -> bool { self.settings || self.bag.editing_gold() }
 
     fn toggle(&mut self, id: Panel) {
         if self.order.last() == Some(&id) {
@@ -165,6 +165,11 @@ impl Desktop {
         }
         if self.settings { self.settings_input(input); return true; }
         if self.bag.open { self.bag.prepare(resources); }
+        if self.bag.editing_gold() {
+            self.bag.update(input,connection,tile,self.status.gold());
+            if !self.bag.open { self.close(Panel::Bag); }
+            return true;
+        }
         let top = self.order.last().copied();
         let moving = top.is_some_and(|id| self.window(id).grab.is_some());
         let captured = self.bag.dragging() || moving;
@@ -208,8 +213,8 @@ impl Desktop {
         let (used,open) = match id {
             Panel::Status => (self.status.update(input,connection),self.status.open),
             Panel::Skills => (self.skills.update(input,connection,&self.bag,tile.is_some(),self.status.mp()),self.skills.open),
-            Panel::Bag => (self.bag.update(input,connection,tile),self.bag.open),
-            Panel::Pets => (self.pets.update(input,connection),self.pets.open),
+            Panel::Bag => (self.bag.update(input,connection,tile,self.status.gold()),self.bag.open),
+            Panel::Pets => (self.pets.update(input,connection,tile),self.pets.open),
         };
         if moving && input.left.released { self.save(); }
         if !open { self.close(id); }
@@ -241,7 +246,7 @@ impl Desktop {
             match id {
                 Panel::Status => self.status.draw(&ui),
                 Panel::Skills => self.skills.draw(&ui,&self.bag,self.status.mp()),
-                Panel::Bag => self.bag.draw(&ui),
+                Panel::Bag => self.bag.draw(&ui,self.status.gold()),
                 Panel::Pets => self.pets.draw(&ui),
             }
         }
@@ -254,7 +259,7 @@ impl Desktop {
             ui.button(Self::option(p,2),"退出游戏",false);
             ui.label(&self.note,p.x+20.0,p.y+204.0,17,GOLD);
             ui.label("Ctrl+F12 复位    Shift+F12 全部关闭",p.x+20.0,p.y+230.0,16,LIGHTGRAY);
-        } else if !self.bag.dragging() && !is_mouse_button_down(MouseButton::Left) {
+        } else if !self.bag.editing_gold() && !self.bag.dragging() && !is_mouse_button_down(MouseButton::Left) {
             match hit {
                 Some(Panel::Bag) => self.bag.tooltip(&ui),
                 Some(Panel::Skills) => self.skills.tooltip(&ui),

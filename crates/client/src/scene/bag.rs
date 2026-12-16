@@ -2,7 +2,7 @@ use cg_core::{coords::Tile, resources::Resources};
 use macroquad::prelude::*;
 
 use super::assets::{Key, Textures};
-use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
+use crate::ui::{Edit, WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{PanelLayout, Ui, clicked}};
 
 const FIRST: usize = 8;
@@ -13,7 +13,13 @@ struct Item {
     detail: String,
     level: i32,
     count: i32,
+    destroyed_on_drop: bool,
     icon: Option<Key>,
+}
+
+enum GoldDrop {
+    Input(Edit),
+    Confirm(i32),
 }
 
 #[derive(Default)]
@@ -27,6 +33,8 @@ pub struct Bag {
     drag: Option<(usize, Vec2)>,
     targeting: Option<f64>,
     confirm: bool,
+    dropping: bool,
+    gold_drop: Option<GoldDrop>,
     notice: String,
 }
 
@@ -38,6 +46,8 @@ struct BagLayout {
     panel: PanelLayout,
     close: Rect,
     action: Rect,
+    discard: Rect,
+    gold: Rect,
     cells: [Rect; END - FIRST],
     details: Rect,
 }
@@ -49,10 +59,12 @@ impl BagLayout {
         panel.bounds = frame.place(panel.bounds);
         let close = WindowFrame::close(panel.bounds,panel.scale);
         let action = panel.rect(width - PADDING - 132.0, 396.0 - PADDING - 38.0, 132.0, 38.0);
+        let discard = panel.rect(width - PADDING - 246.0, 396.0 - PADDING - 38.0, 104.0, 38.0);
         let cells = std::array::from_fn(|i| panel.rect(PADDING + (i % 5) as f32 * 59.0,
             CONTENT_TOP + (i / 5) as f32 * 59.0, 56.0, 56.0));
         let details = panel.rect(332.0, CONTENT_TOP, width - 332.0 - PADDING, 262.0);
-        Self { panel, close, action, cells, details }
+        let gold = panel.rect(202.0, 304.0, 110.0, 32.0);
+        Self { panel, close, action, discard, gold, cells, details }
     }
 
     fn slot_at(&self, position: (f32, f32)) -> Option<usize> {
@@ -71,11 +83,13 @@ impl Bag {
         self.drag = None;
         self.targeting = None;
         self.confirm = false;
+        self.dropping = false;
         self.notice.clear();
     }
 
     pub fn hide(&mut self) {
         self.open = false;
+        self.gold_drop = None;
         self.reset_selection();
     }
 
@@ -110,6 +124,7 @@ impl Bag {
                             detail: format!("{}\n{}", unpack(f[3]), unpack(f[13])).trim().to_owned(),
                             level: f[8].parse().ok()?,
                             count: f[12].parse::<i32>().ok()?.max(1),
+                            destroyed_on_drop: f[9].parse::<u32>().ok()? & 0x20 != 0,
                             icon,
                         })
                     };
@@ -202,14 +217,69 @@ impl Bag {
         }
     }
 
+    pub(super) fn editing_gold(&self) -> bool { self.gold_drop.is_some() }
+
+    fn update_gold(&mut self, input: &FrameInput, layout: &BagLayout, connection: &Connection,
+                   tile: Option<Tile>, gold: Option<i32>) {
+        if clicked(input,layout.close) { self.hide(); return; }
+        if input.keys_pressed.contains(&KeyCode::Escape) || clicked(input,layout.discard) {
+            self.gold_drop = None;
+            self.notice.clear();
+            return;
+        }
+        let Some(step) = &mut self.gold_drop else { return };
+        let amount = match step {
+            GoldDrop::Input(edit) => {
+                edit.update(input,11);
+                if !input.text.is_empty() || input.keys_pressed.contains(&KeyCode::Backspace)
+                    || input.keys_pressed.contains(&KeyCode::Delete) { self.notice.clear(); }
+                if !clicked(input,layout.action) && !input.keys_pressed.contains(&KeyCode::Enter) { return; }
+                let Some(n) = edit.value.parse::<i32>().ok().filter(|&n| n > 0 &&
+                    edit.value.len() <= 10 && edit.value.bytes().all(|c| c.is_ascii_digit())) else {
+                    self.notice = "请输入有效的正整数金额".into();
+                    return;
+                };
+                n
+            }
+            GoldDrop::Confirm(n) => {
+                if !clicked(input,layout.panel.rect(332.0,210.0,132.0,38.0)) { return; }
+                *n
+            }
+        };
+        if !gold.is_some_and(|balance| amount <= balance) {
+            self.notice = "金币余额不足或尚未同步".into();
+            self.gold_drop = Some(GoldDrop::Input(Edit::filled(amount.to_string())));
+        } else if matches!(step, GoldDrop::Input(_)) {
+            self.notice.clear();
+            self.gold_drop = Some(GoldDrop::Confirm(amount));
+        } else if let Some(pos) = tile {
+            self.gold_drop = None;
+            self.notice = connection.send(format!("woz {} {} {}",number(pos.x),number(pos.y),number(amount)))
+                .err().unwrap_or_default();
+        } else {
+            self.notice = "请站稳后再丢弃金币".into();
+        }
+    }
+
     pub fn update(&mut self, input: &FrameInput, connection: &Connection,
-                  tile: Option<Tile>) -> bool {
+                  tile: Option<Tile>, gold: Option<i32>) -> bool {
         let key = |k| input.keys_pressed.contains(&k);
         let layout = BagLayout::new(&self.frame);
+        if self.editing_gold() {
+            self.update_gold(input,&layout,connection,tile,gold);
+            return true;
+        }
         if self.frame.drag(input,layout.panel.bounds,layout.panel.scale) { return true; }
         if clicked(input,layout.close) || key(KeyCode::Escape) {
-            if key(KeyCode::Escape) && (self.confirm || self.targeting.is_some()) { self.reset_selection(); }
+            if key(KeyCode::Escape) && (self.confirm || self.dropping || self.targeting.is_some()) { self.reset_selection(); }
             else { self.hide(); }
+            return true;
+        }
+        if clicked(input,layout.gold) {
+            self.reset_selection();
+            if gold.is_some_and(|n| n > 0) {
+                self.gold_drop = Some(GoldDrop::Input(Edit::default()));
+            } else { self.notice = "暂无可丢弃的金币".into(); }
             return true;
         }
         if !input.left.down && !input.left.released { self.drag = None; }
@@ -235,6 +305,30 @@ impl Bag {
             }
         }
         if let Some(slot) = self.selected {
+            if self.dropping {
+                if clicked(input,layout.discard) {
+                    self.dropping = false;
+                    self.notice.clear();
+                } else if clicked(input,layout.action) {
+                    self.reset_selection();
+                    if let Some(pos) = tile {
+                        if let Err(e) = connection.send(format!("QpfE {} {} 0 {}",
+                            number(pos.x),number(pos.y),number(slot as i32))) { self.notice = e; }
+                    } else { self.notice = "请站稳后再丢弃".into(); }
+                }
+                return capture;
+            }
+            if !self.confirm && self.targeting.is_none() && clicked(input,layout.discard) {
+                if let Some(item) = &self.slots[slot] {
+                    self.dropping = true;
+                    self.notice = if item.destroyed_on_drop {
+                        format!("丢弃后将销毁全部 {} 件，无法拾回！",item.count)
+                    } else {
+                        format!("整组丢弃 {} 件，其他人也能拾取！",item.count)
+                    };
+                }
+                return true;
+            }
             let right = input.right.pressed && hovered == Some(slot);
             if self.targeting.is_none() && (right || clicked(input,layout.action)) {
                 if let Some(pos) = tile {
@@ -257,7 +351,7 @@ impl Bag {
         capture
     }
 
-    pub fn draw(&self, ui: &Ui) {
+    pub fn draw(&self, ui: &Ui, gold: Option<i32>) {
         if !self.open { return; }
         let layout = BagLayout::new(&self.frame);
         let p = layout.panel.bounds;
@@ -288,11 +382,29 @@ impl Bag {
                 ui.label(&n,x,r.y+51.0*s,font(17),WHITE);
             }
         }
-        ui.label("左键查看或拖动    右键使用",p.x+PADDING*s,p.y+325.0*s,font(17),LIGHTGRAY);
+        let balance = gold.map_or_else(|| "—".into(),|n| n.to_string());
+        ui.label(&format!("金币  {balance}"),p.x+PADDING*s,p.y+326.0*s,font(18),GOLD);
+        if !self.editing_gold() { ui.button_sized(layout.gold,"丢弃金币",false,font(17)); }
         ui.label(&self.notice,p.x+PADDING*s,p.y+364.0*s,font(17),GOLD);
         let x = layout.details.x;
         let first_line = layout.details.y + 19.0*s;
         let size = font(18);
+        if let Some(step) = &self.gold_drop {
+            match step {
+                GoldDrop::Input(edit) => {
+                    ui.label("输入丢弃金额",x,first_line,font(20),WHITE);
+                    edit.draw(ui,layout.panel.rect(332.0,110.0,260.0,42.0),true,false);
+                    ui.button_sized(layout.action,"下一步",false,font(20));
+                }
+                GoldDrop::Confirm(amount) => {
+                    ui.label(&format!("确认丢弃 {amount} 金币？"),x,first_line,font(20),GOLD);
+                    ui.label("其他玩家也可以拾取。",x,first_line+36.0*s,size,WHITE);
+                    ui.button_sized(layout.panel.rect(332.0,210.0,132.0,38.0),"确认丢弃",true,font(20));
+                }
+            }
+            ui.button_sized(layout.discard,"取消",false,font(20));
+            return;
+        }
         if let Some(item) = self.selected.and_then(|i| self.slots[i].as_ref()) {
             let text = format!("{}\n等级 {}    数量 {}\n{}",item.name,item.level,item.count,item.detail);
             for (i,line) in ui.wrap(&text,layout.details.w,size).iter().enumerate() {
@@ -300,11 +412,16 @@ impl Bag {
                 if y > layout.details.y + layout.details.h { break; }
                 ui.label(line,x,y,size,if i == 0 { GOLD } else { WHITE });
             }
-            if self.targeting.is_none() {
+            if self.dropping {
+                ui.button_sized(layout.discard,"取消",false,font(20));
+                ui.button_sized(layout.action,if item.destroyed_on_drop { "确认销毁" } else { "确认丢弃" },true,font(20));
+            } else if self.targeting.is_none() {
+                if !self.confirm { ui.button_sized(layout.discard,"丢弃",false,font(20)); }
                 ui.button_sized(layout.action,if self.confirm { "确认使用" } else { "对自己使用" },self.confirm,font(21));
             }
         } else {
             ui.label("选择物品查看详情",x,first_line,font(19),SKYBLUE);
+            ui.label("左键查看或拖动    右键使用",x,first_line+32.0*s,font(17),LIGHTGRAY);
         }
         if let Some((slot, start)) = self.drag {
             let mouse = Vec2::from(mouse_position());

@@ -184,7 +184,8 @@ impl Login {
         self.message = message.into();
     }
 
-    fn packet(&mut self, line: &str, resources: &mut Resources, audio: &mut Audio) -> Result<(), String> {
+    fn packet(&mut self, line: &str, resources: &mut Resources, audio: &mut Audio,
+              effects: &mut Effects) -> Result<(), String> {
         let connection = self.connection.as_ref().ok_or("连接已关闭")?;
         let (op, rest) = line.split_once(' ').unwrap_or((line, ""));
         let (code, text) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -350,6 +351,12 @@ impl Login {
                 }
             }
             "zdr" => self.messages.receive(rest),
+            "Zd" if self.world.is_some() => self.messages.system(rest),
+            "TFCu" if self.world.is_some() => {
+                if let Some(id) = integer(code).and_then(|v| u16::try_from(v).ok()) {
+                    effects.trigger(id);
+                }
+            }
             "BZ" => if let Some(world) = &mut self.world {
                 self.desktop.close_all();
                 world.open_dialog(rest, &mut self.messages);
@@ -467,7 +474,7 @@ impl Login {
             match self.connection.as_ref().ok_or("连接已关闭")?.incoming.try_recv() {
                 Ok(line) => {
                     let logging_out = self.state == State::LoggingOut;
-                    self.packet(&line?, resources, audio)?;
+                    self.packet(&line?, resources, audio, effects)?;
                     if logging_out && self.state == State::Returning { effects.pending.clear(); }
                     if self.state == State::Closed { return Ok(()); }
                 }

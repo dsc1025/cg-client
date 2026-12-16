@@ -1,3 +1,4 @@
+use cg_core::coords::Tile;
 use macroquad::prelude::*;
 use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, clicked}};
@@ -46,6 +47,7 @@ pub struct Pets {
     pub open: bool,
     notice: String,
     pending: Option<(i32,f64)>,
+    abandoning: bool,
     detailed: bool,
     show_skills: bool,
 }
@@ -58,6 +60,7 @@ fn panel() -> Rect {
 }
 fn row(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING,p.y+CONTENT_TOP+i as f32*58.0,190.0,50.0) }
 fn state(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING+i as f32*92.0,p.y+p.h-PADDING-38.0,84.0,38.0) }
+fn abandon(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-102.0,state(p,0).y,102.0,38.0) }
 fn details(p: Rect) -> Rect { Rect::new(p.x+p.w-150.0,p.y+5.0,96.0,34.0) }
 fn skills(p: Rect) -> Rect { Rect::new(details(p).x-84.0,p.y+5.0,76.0,34.0) }
 
@@ -73,6 +76,7 @@ impl Pets {
         if id == -1 && op == "IsSy" && body == "0" {
             self.slots = Default::default();
             self.pending = None;
+            self.abandoning = false;
             return Some(());
         }
         let i = usize::try_from(id).ok()?;
@@ -104,6 +108,7 @@ impl Pets {
         } else {
             let mut fields = body.split_terminator('|');
             let mask = integer(fields.next()?)? as u32;
+            if i == self.selected { self.abandoning = false; }
             if mask == 0 { *slot = None; }
             else {
                 if slot.is_none() && mask != 1 { return Some(()); }
@@ -125,8 +130,27 @@ impl Pets {
 
     pub(super) fn bounds(&self) -> Rect { self.frame.place(panel()) }
 
-    pub fn update(&mut self, input: &FrameInput, connection: &Connection) -> bool {
+    pub(super) fn hide(&mut self) {
+        self.open = false;
+        self.abandoning = false;
+    }
+
+    pub fn update(&mut self, input: &FrameInput, connection: &Connection, tile: Option<Tile>) -> bool {
         let p = self.frame.place(panel());
+        if self.abandoning {
+            if clicked(input,WindowFrame::close(p,1.0)) {
+                self.hide();
+            } else if clicked(input,abandon(p)) || input.keys_pressed.contains(&KeyCode::Escape) {
+                self.abandoning = false;
+            } else if clicked(input,state(p,0)) {
+                self.abandoning = false;
+                if let Some(pos) = tile {
+                    if let Err(e) = connection.send(format!("FvWm {} {} {}",
+                        number(pos.x),number(pos.y),number(self.selected as i32))) { self.notice = e; }
+                } else { self.notice = "请先站稳".into(); }
+            }
+            return true;
+        }
         if !(input.left.pressed && (skills(p).contains(input.position.into()) || details(p).contains(input.position.into())))
             && self.frame.drag(input,p,1.0) { return true; }
         if clicked(input,skills(p)) {
@@ -137,7 +161,7 @@ impl Pets {
             self.show_skills = false;
         }
         if clicked(input,WindowFrame::close(p,1.0)) || input.keys_pressed.contains(&KeyCode::Escape) {
-            self.open = false;
+            self.hide();
             return true;
         }
         if let Some((_,start)) = self.pending {
@@ -152,6 +176,11 @@ impl Pets {
             }
         }
         let Some(pet) = &self.slots[self.selected] else { return p.contains(input.position.into()) };
+        if clicked(input,abandon(p)) {
+            self.notice.clear();
+            self.abandoning = true;
+            return true;
+        }
         if let Some(i) = (0..4).find(|&i| clicked(input,state(p,i))) {
             if pet.values[24] & 15 == i as i32 { return true; }
             let mut states = self.slots.each_ref().map(|s| s.as_ref().map_or(0,|p| p.values[24]));
@@ -211,8 +240,16 @@ impl Pets {
         let v = &pet.values;
         let x = p.x+PADDING+210.0;
         ui.button(details(p),if self.detailed { "概况" } else { "详细" },false);
-        for (i,label) in STATES.iter().enumerate() { ui.button(state(p,i),label,v[24]&15==i as i32); }
-        ui.label(&self.notice,p.x+392.0,p.y+406.0,17,GOLD);
+        if self.abandoning {
+            ui.button_sized(state(p,0),"确认放弃",true,17);
+            let name: String = pet.label().chars().take(8).collect();
+            ui.label(&format!("放弃 {name}？其他人可能拾取！"),p.x+116.0,p.y+406.0,16,GOLD);
+            ui.button(abandon(p),"取消",false);
+        } else {
+            for (i,label) in STATES.iter().enumerate() { ui.button(state(p,i),label,v[24]&15==i as i32); }
+            ui.label(&self.notice,p.x+PADDING,p.y+368.0,17,GOLD);
+            if self.pending.is_none() { ui.button(abandon(p),"放弃",false); }
+        }
         if self.show_skills {
             ui.label("宠物技能",x,p.y+CONTENT_TOP+15.0,18,SKYBLUE);
             ui.label("消耗 MP",p.x+p.w-100.0,p.y+CONTENT_TOP+15.0,18,SKYBLUE);

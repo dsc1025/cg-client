@@ -4,6 +4,7 @@ use crate::{audio::Audio, network::{Connection, integer, number}, render::sprite
 use std::collections::{BTreeMap, HashMap};
 
 const WALK_INTERVAL: f64 = 0.250;
+const TURN_PICKUP_INTERVAL: f64 = 0.500;
 const REMOTE_WALK_BUFFER: f32 = 0.075;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,11 @@ struct Entity {
 }
 
 impl Entity {
+    fn pickup_tile(&self) -> Option<Tile> {
+        matches!(self.kind, Kind::Item | Kind::Gold | Kind::Pet)
+            .then(|| self.walker.destination().unwrap_or(self.walker.tile))
+    }
+
     fn sprite<'a>(&self, textures: &'a Textures) -> Option<(&'a super::super::assets::ImageEntry, Sprite<'a>)> {
         let pos = self.walker.position();
         if let Some(actor) = &self.actor {
@@ -60,6 +66,7 @@ pub struct Online {
     selected: Option<i32>,
     sent: Option<Tile>,
     next_step_at: f64,
+    next_turn_pickup_at: f64,
     pending: std::collections::VecDeque<Tile>,
     requested: Tile,
     name: String,
@@ -120,7 +127,8 @@ impl Online {
         let world = Self {
             level, group, sequence, player, actor: actor(resources, image),
             entities: BTreeMap::new(), show_names: true, hovered: None, selected: None,
-            sent: None, next_step_at: 0.0, pending: Default::default(), requested: pos, name: String::new(),
+            sent: None, next_step_at: 0.0, next_turn_pickup_at: 0.0,
+            pending: Default::default(), requested: pos, name: String::new(),
             message: "正在加载地块".into(), ready: false, deadline: get_time() + 20.0,
         };
         world.request(pos, connection)?;
@@ -212,7 +220,7 @@ impl Online {
                 if self.level.map.index(tile).is_none() { continue; }
                 if id == self.player {
                     if let Some(walker) = &mut self.level.walker {
-                        if walker.destination().is_none() && self.pending.is_empty() && walker.tile == tile {
+                        if walker.destination().is_none() && self.sent.is_none() && walker.tile == tile {
                             walker.direction = dir % 8;
                         }
                     }
@@ -418,6 +426,45 @@ impl Online {
         hits.first().map(|hit| hit.0)
     }
 
+    fn turn_or_pickup(&mut self, to: Tile, pickup: bool, connection: &Connection) -> Result<(), String> {
+        let Some(from) = self.stationary_tile() else { return Ok(()) };
+        let now = get_time();
+        let Some(walker) = &mut self.level.walker else { return Ok(()) };
+        let facing = i32::from(walker.direction);
+        let dx = to.x - from.x;
+        let dy = to.y - from.y;
+        if pickup && dx.abs().max(dy.abs()) > 1 {
+            self.message = "请靠近目标，站在相邻一格内拾取".into();
+            return Ok(());
+        }
+        let dir = if from == to {
+            if !pickup { return Ok(()); }
+            let (x, y) = cg_core::movement::DIRECTIONS[facing as usize];
+            let front = Tile { x: from.x + x, y: from.y + y };
+            if self.entities.values().any(|e| e.pickup_tile() == Some(front)) {
+                self.message = "前方也有可拾取目标，请先转向空地再拾取脚下物品".into();
+                return Ok(());
+            }
+            facing
+        } else {
+            let angle = (dx as f32).atan2(-dy as f32);
+            ((angle / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8)
+        };
+        if !pickup && dir == facing { return Ok(()); }
+        if now < self.next_turn_pickup_at || now < self.next_step_at {
+            self.message = if pickup { "请稍后再右键拾取" } else { "请稍后再右键转向" }.into();
+            return Ok(());
+        }
+        connection.send(packet("fIM", &[from.x, from.y, dir]))?;
+        walker.direction = dir as u16;
+        self.next_turn_pickup_at = now + TURN_PICKUP_INTERVAL;
+        self.next_step_at = now + WALK_INTERVAL;
+        if pickup && dir != facing {
+            self.message = "已转向目标，再次右键拾取".into();
+        }
+        Ok(())
+    }
+
     fn pointer(&mut self, input: &FrameInput, connection: &Connection) -> Result<bool, String> {
         let (x, y) = input.position;
         if !self.ready || y >= screen_height() - 38.0 || input.middle.down {
@@ -430,20 +477,9 @@ impl Online {
         self.message.clear();
         let Some(id) = self.selected else {
             if !input.right.pressed { return Ok(true); }
-            let Some(from) = self.stationary_tile() else { return Ok(true) };
-            if !self.pending.is_empty() || get_time() < self.next_step_at { return Ok(false); }
+            if self.stationary_tile().is_none() { return Ok(true); }
             let to = self.level.camera.unproject(ScreenPoint { x, y }, self.level.aligned_view()).tile();
-            if to == from { return Ok(false); }
-            let angle = ((to.x - from.x) as f32).atan2((from.y - to.y) as f32);
-            let dir = (angle / std::f32::consts::FRAC_PI_4).round() as i32;
-            let dir = dir.rem_euclid(8);
-            if let Some(walker) = &mut self.level.walker {
-                if i32::from(walker.direction) != dir {
-                    connection.send(packet("fIM", &[from.x, from.y, dir]))?;
-                    walker.direction = dir as u16;
-                    self.next_step_at = get_time() + WALK_INTERVAL;
-                }
-            }
+            self.turn_or_pickup(to, false, connection)?;
             return Ok(false);
         };
         let target = &self.entities[&id];
@@ -452,6 +488,15 @@ impl Online {
         if walker.destination().is_some() {
             walker.stop();
             self.message = "停稳后再右键交互".into();
+            return Ok(false);
+        }
+        if let Some(to) = target.pickup_tile() {
+            self.turn_or_pickup(to, true, connection)?;
+            return Ok(false);
+        }
+        if target.kind == Kind::Player {
+            let to = target.walker.position().tile();
+            self.turn_or_pickup(to, false, connection)?;
             return Ok(false);
         }
         if target.kind != Kind::Npc { return Ok(false); }

@@ -201,6 +201,14 @@ impl Messages {
             1 => GREEN, 2 => SKYBLUE, 3 => PINK, 4 => GOLD, 5 => ORANGE,
             _ if id == "-1" => GOLD, _ => WHITE,
         };
+        self.push(text, tint);
+    }
+
+    pub fn system(&mut self, text: &str) {
+        if !text.is_empty() { self.push(text.to_owned(), GOLD); }
+    }
+
+    fn push(&mut self, text: String, tint: Color) {
         if self.history.len() == 100 { self.history.pop_front(); }
         self.history.push_back((text, tint));
         self.last = get_time();

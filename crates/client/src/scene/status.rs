@@ -91,6 +91,7 @@ fn cancel(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-76.0, p.y+p.h-PADDING-36.
 
 impl Status {
     pub fn mp(&self) -> Option<i32> { self.player.basic[2] }
+    pub(super) fn gold(&self) -> Option<i32> { self.player.basic[26] }
 
     pub fn receive(&mut self, op: &str, text: &str) {
         let mut next = self.player.clone();
@@ -168,7 +169,7 @@ impl Status {
         self.meter(ui,Rect::new(p.x+PADDING,p.y+CONTENT_TOP+26.0,half,28.0),0,"生命 HP",Color::from_rgba(157,55,69,255));
         self.meter(ui,Rect::new(p.x+PADDING+12.0+half,p.y+CONTENT_TOP+26.0,half,28.0),2,"魔力 MP",Color::from_rgba(36,94,158,255));
         ui.label(&format!("经验  {} / {}",value(b[12]),value(b[13])),p.x+PADDING,p.y+CONTENT_TOP+77.0,18,WHITE);
-        ui.label(&format!("金币  {}",value(b[26])),p.x+PADDING+12.0+half,p.y+CONTENT_TOP+77.0,18,GOLD);
+        ui.label(&format!("金币  {}",value(self.gold())),p.x+PADDING+12.0+half,p.y+CONTENT_TOP+77.0,18,GOLD);
         let row = |column: usize, i: usize, label: &str, v: Option<i32>| {
             let x = p.x+PADDING+column as f32*col;
             let spacing = if column == 2 { 23.0 } else { 27.0 };
