@@ -80,11 +80,16 @@ impl Walker {
     pub fn sync_step(&mut self, tile: Tile) {
         let from = self.destination().unwrap_or(self.tile);
         if from == tile { return; }
-        if from.x.abs_diff(tile.x).max(from.y.abs_diff(tile.y)) == 1 && self.path.len() < 3 {
+        if from.x.abs_diff(tile.x).max(from.y.abs_diff(tile.y)) == 1 && self.path.len() < 8 {
             self.path.push_back(tile);
         } else {
             *self = Self::new(tile);
         }
+    }
+
+    pub fn update_remote(&mut self, dt: f32, interval: f32) {
+        let catch_up = 1.0 + self.path.len().saturating_sub(2) as f32 * 0.15;
+        self.advance(dt.min(0.1) * catch_up / interval, false);
     }
 
     pub fn go(&mut self, map: &Map, goal: Tile) -> bool {

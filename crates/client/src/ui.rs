@@ -177,6 +177,16 @@ impl Ui {
         }
         let title_font = std::fs::read("C:/Windows/Fonts/georgiab.ttf").ok()
             .and_then(|bytes| load_ttf_font_from_bytes(&bytes).ok());
+        measure_text("CROSSGATE", title_font.as_ref().or(font.as_ref()), 52, 1.0);
+        for (size, text) in [
+            (16, "F4 Grid F7 Resources F8 Animations F9 Offline map F10 Audio"),
+            (18, "记住密码服务器 0123456789 /"),
+            (21, "返回标题选服服务器账号密码创建重新登录 Enter F2 0123456789"),
+            (24, "Enter  -  选择服务器"),
+            (36, "选择服务器账号登录"),
+        ] {
+            measure_text(text, font.as_ref(), size, 1.0);
+        }
         Self { font, title_font, skin: Skin::default(), interactive: true }
     }
 

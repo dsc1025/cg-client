@@ -4,6 +4,7 @@ use crate::{audio::Audio, network::{Connection, integer, number}, render::sprite
 use std::collections::HashMap;
 
 const WALK_INTERVAL: f64 = 0.250;
+const REMOTE_WALK_BUFFER: f32 = 0.075;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind { Player, Npc, Pet, Item, Gold }
@@ -14,6 +15,10 @@ struct Entity {
     actor: Option<Actor>,
     picture: Option<Picture>,
     walker: Walker,
+    facing: u16,
+    speed: u16,
+    start_delay: f32,
+    walk_hold: f32,
 }
 
 impl Entity {
@@ -192,7 +197,9 @@ impl Online {
                 if self.level.map.index(tile).is_none() { continue; }
                 if id == self.player {
                     if let Some(walker) = &mut self.level.walker {
-                        if walker.destination().is_none() { walker.direction = dir % 8; }
+                        if walker.destination().is_none() && self.pending.is_empty() && walker.tile == tile {
+                            walker.direction = dir % 8;
+                        }
                     }
                     if self.actor.as_ref().map(|a| a.animation.id) != Some(image) {
                         self.actor = actor(resources, image);
@@ -200,6 +207,25 @@ impl Online {
                     continue;
                 }
                 if self.entities.len() >= 512 && !self.entities.contains_key(&id) { continue; }
+                let kind = match fields.len() {
+                    4 => Kind::Gold,
+                    7 => Kind::Item,
+                    _ if fields[0] == "3" => Kind::Pet,
+                    _ if fields[0] == "1" && fields[6] == "0" => Kind::Npc,
+                    _ => Kind::Player,
+                };
+                if let Some(entity) = self.entities.get_mut(&id) {
+                    if entity.kind == kind && entity.actor.as_ref().is_some_and(|a| a.animation.id == image) {
+                        entity.name = name;
+                        entity.facing = dir % 8;
+                        if entity.walker.destination().unwrap_or(entity.walker.tile) != tile {
+                            entity.walker = Walker::new(tile);
+                            entity.start_delay = 0.0;
+                            entity.walk_hold = 0.0;
+                        }
+                        continue;
+                    }
+                }
                 let mut walker = Walker::new(tile);
                 walker.direction = dir % 8;
                 let animation = if fields.len() >= 9 { actor(resources, image) } else { None };
@@ -209,14 +235,8 @@ impl Online {
                 if image != 0 && animation.is_none() && picture.is_none() {
                     log::warn!("Missing world graphic: object={id} image={image} fields={}", fields.len());
                 }
-                let kind = match fields.len() {
-                    4 => Kind::Gold,
-                    7 => Kind::Item,
-                    _ if fields[0] == "3" => Kind::Pet,
-                    _ if fields[0] == "1" && fields[6] == "0" => Kind::Npc,
-                    _ => Kind::Player,
-                };
-                self.entities.insert(id, Entity { kind, name, walker, actor: animation, picture });
+                self.entities.insert(id, Entity { kind, name, walker, actor: animation, picture,
+                    facing: dir % 8, speed: 100, start_delay: 0.0, walk_hold: 0.0 });
             },
             "uSB" => for id in rest.split(',').filter_map(integer) {
                 self.entities.remove(&id);
@@ -247,9 +267,17 @@ impl Online {
                 }
                 let Some(entity) = self.entities.get_mut(&id) else { continue };
                 if fields[3] == "1" {
+                    let starting = entity.walker.destination().is_none() && entity.walk_hold == 0.0;
                     entity.walker.sync_step(tile);
+                    if entity.walker.destination().is_none() {
+                        entity.start_delay = 0.0;
+                        entity.walk_hold = 0.0;
+                    } else if entity.kind == Kind::Player && starting {
+                        entity.start_delay = REMOTE_WALK_BUFFER;
+                    }
+                    entity.speed = fields.get(5).and_then(|s| s.parse().ok()).filter(|&v| v > 0).unwrap_or(100);
                 }
-                entity.walker.direction = dir % 8;
+                entity.facing = dir % 8;
             },
             _ => {}
         }
@@ -320,9 +348,22 @@ impl Online {
         }
         self.level.prepare(resources, self.actor.as_ref());
         for entity in self.entities.values_mut() {
-            entity.walker.update(dt);
+            if entity.walker.destination().is_some() {
+                let elapsed = dt - entity.start_delay;
+                entity.start_delay = (-elapsed).max(0.0);
+                if elapsed > 0.0 {
+                    entity.walker.update_remote(elapsed, WALK_INTERVAL as f32 * 100.0 / f32::from(entity.speed));
+                    if entity.kind == Kind::Player { entity.walk_hold = REMOTE_WALK_BUFFER; }
+                }
+            } else {
+                entity.walk_hold = (entity.walk_hold - dt).max(0.0);
+            }
+            if entity.walker.destination().is_none() { entity.walker.direction = entity.facing; }
             if let Some(actor) = &mut entity.actor {
-                actor.select(&entity.walker);
+                if entity.start_delay == 0.0 && (entity.walker.destination().is_some()
+                    || entity.walk_hold == 0.0 || entity.walker.direction != actor.animation.clips[actor.clip].direction) {
+                    actor.select(&entity.walker);
+                }
                 let clip = &actor.animation.clips[actor.clip];
                 actor.player.advance(clip, dt.min(0.1), true, |_| {});
                 self.level.textures.prepare((actor.pack, clip.frames[actor.player.index].row as u64), resources);
@@ -363,7 +404,24 @@ impl Online {
         if !input.left.pressed && !input.right.pressed { return Ok(true); }
         self.selected = self.hovered;
         self.message.clear();
-        let Some(id) = self.selected else { return Ok(true) };
+        let Some(id) = self.selected else {
+            if !input.right.pressed { return Ok(true); }
+            let Some(from) = self.stationary_tile() else { return Ok(true) };
+            if !self.pending.is_empty() || get_time() < self.next_step_at { return Ok(false); }
+            let to = self.level.camera.unproject(ScreenPoint { x, y }, self.level.aligned_view()).tile();
+            if to == from { return Ok(false); }
+            let angle = ((to.x - from.x) as f32).atan2((from.y - to.y) as f32);
+            let dir = (angle / std::f32::consts::FRAC_PI_4).round() as i32;
+            let dir = dir.rem_euclid(8);
+            if let Some(walker) = &mut self.level.walker {
+                if i32::from(walker.direction) != dir {
+                    connection.send(packet("fIM", &[from.x, from.y, dir]))?;
+                    walker.direction = dir as u16;
+                    self.next_step_at = get_time() + WALK_INTERVAL;
+                }
+            }
+            return Ok(false);
+        };
         let target = &self.entities[&id];
         if !input.right.pressed { return Ok(false); }
         let Some(walker) = &mut self.level.walker else { return Ok(false) };
