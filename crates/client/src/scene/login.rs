@@ -390,7 +390,7 @@ impl Login {
                     self.reconnect = false;
                     self.resume_role = None;
                     self.focus_field(1);
-                    self.message = "账号创建成功，请输入密码登录".into();
+                    self.message.clear();
                     return Ok(());
                 }
                 registration::Action::Back => {
@@ -401,8 +401,12 @@ impl Login {
                 registration::Action::None if self.registration.open() => return Ok(()),
                 registration::Action::None => {}
             }
-            if clicked(input,layout.register) && self.registration.available() {
-                self.registration.enter();
+            if clicked(input,layout.register) {
+                if self.registration.available() {
+                    self.registration.enter();
+                } else {
+                    self.message = registration::UNAVAILABLE.into();
+                }
                 return Ok(());
             }
             if cfg!(windows) && clicked(input,layout.remember) {
@@ -676,13 +680,12 @@ impl Login {
                 ui.progress(Rect::new(first.x,first.y+284.0,first.w,4.0),
                     (1.0-(self.deadline-get_time())/20.0) as f32,SKYBLUE);
             } else {
-                let status = if self.message.is_empty() { self.registration.status() } else { self.message.clone() };
-                for (i,line) in ui.wrap(&status,first.w+60.0,16).iter().take(3).enumerate() {
-                    ui.center(line,first.y+266.0+i as f32*18.0,16,if self.message.is_empty() { SKYBLUE } else { GOLD });
+                for (i,line) in ui.wrap(&self.message,first.w+60.0,16).iter().take(3).enumerate() {
+                    ui.center(line,first.y+266.0+i as f32*18.0,16,GOLD);
                 }
             }
             draw_action(ui,layout.submit,if self.reconnect { "重新登录  Enter" } else { "登录  Enter" },true,21,pending);
-            draw_action(ui,layout.register,"创建账号",false,21,pending || !self.registration.available());
+            ui.button_sized(layout.register,"创建账号",false,21);
             ui.button_sized(layout.back,"返回选服  F2",false,21);
             return;
         }
