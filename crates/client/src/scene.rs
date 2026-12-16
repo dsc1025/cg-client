@@ -10,6 +10,7 @@ mod pets;
 mod skills;
 mod status;
 mod login;
+mod servers;
 mod transition;
 mod world;
 
@@ -28,37 +29,44 @@ fn menu_slot(index: usize) -> Rect {
     Rect::new(8.0+index as f32*step,screen_height()-36.0,step-8.0,34.0)
 }
 
+const OPENING_SECONDS: f32 = 1.8;
+
 pub struct SceneManager {
     current: Scene,
     transition: Transition,
     resources: Resources,
     effects: assets::Effects,
     audio: Audio,
-    server: String,
+    servers: servers::Picker,
     ui: crate::ui::Ui,
     quit_after_save: bool,
 }
 
 impl SceneManager {
     pub fn new(resources: Resources, root: &std::path::Path, config: AudioConfig,
-               server: String, ui: crate::ui::Ui) -> Self {
-        let mut current = Scene::Title { elapsed: 0.0 };
+               servers: Vec<crate::config::Server>, ui: crate::ui::Ui) -> Self {
+        let mut current = Scene::Title { elapsed: -OPENING_SECONDS };
         let mut audio = Audio::new(root, config);
         audio.select_scene(audio.config.title_bgm);
         current.enter();
-        Self { current, transition: Transition::default(), resources, effects: assets::Effects::default(), audio, server, ui, quit_after_save: false }
+        Self { current, transition: Transition::default(), resources, effects: assets::Effects::default(),
+            audio, servers: servers::Picker::new(servers), ui, quit_after_save: false }
+    }
+
+    pub fn opening(&self) -> bool {
+        matches!(&self.current, Scene::Title { elapsed } if *elapsed < 0.0)
     }
 
     pub fn request_quit(&mut self) -> bool {
         self.quit_after_save = match &mut self.current {
-            Scene::Login(form) => !form.request_leave(),
+            Scene::Login(form) => !form.request_leave(true),
             _ => false,
         };
         !self.quit_after_save
     }
 
     pub fn saved_for_quit(&self) -> bool {
-        self.quit_after_save && matches!(self.current, Scene::Title { .. })
+        self.quit_after_save && matches!(self.current, Scene::Servers)
     }
 
     pub fn text_focus(&self) -> bool {
@@ -66,27 +74,28 @@ impl SceneManager {
     }
 
     pub fn modal(&self) -> bool {
-        self.transition.active() || matches!(&self.current, Scene::Login(form) if form.modal() || form.in_world())
+        self.transition.active() || matches!(self.current, Scene::Servers) ||
+            matches!(&self.current, Scene::Login(form) if form.modal() || form.in_world())
     }
 
     pub fn update(&mut self, delta: f32, input: &FrameInput) {
         let previous = self.current.screen();
         let idle = FrameInput::default();
         let input = if self.transition.active() { &idle } else { input };
-        if matches!(&self.current, Scene::Login(form) if form.editing()) {
+        if matches!(&self.current, Scene::Login(form) if !form.saving()) {
             self.quit_after_save = false;
         }
         if input.keys_pressed.contains(&KeyCode::M) && !self.transition.active() && !matches!(&self.current, Scene::Login(form) if form.editing() || form.modal()) {
             self.audio.toggle_mute();
         }
-        if let Some(next) = self.current.update(delta, input, &mut self.resources, &mut self.effects, &mut self.audio, &self.server) {
+        if let Some(next) = self.current.update(delta, input, &mut self.resources, &mut self.effects, &mut self.audio, &mut self.servers) {
             self.current.exit();
             self.effects.pending.clear();
             if matches!(&self.current, Scene::Audio(_)) {
                 self.audio.stop();
             }
             let bgm = match &next {
-                Scene::Title { .. } | Scene::Login(_) => self.audio.config.title_bgm,
+                Scene::Title { .. } | Scene::Servers | Scene::Login(_) => self.audio.config.title_bgm,
                 Scene::World(_) => self.audio.config.world_bgm,
                 _ => 0,
             };
@@ -95,7 +104,7 @@ impl SceneManager {
             self.current.enter();
         }
         if let Scene::Login(form) = &mut self.current {
-            if form.take_quit() { self.quit_after_save = !form.request_leave(); }
+            if form.take_quit() { self.quit_after_save = !form.request_leave(true); }
         }
         let ready = !matches!(&self.current, Scene::Login(form) if !form.ready());
         self.transition.update(previous, self.current.screen(), delta, ready);
@@ -111,7 +120,7 @@ impl SceneManager {
     }
 
     pub fn draw(&mut self) {
-        self.transition.draw(|| self.current.draw(&self.resources, &self.audio, &self.ui));
+        self.transition.draw(|| self.current.draw(&self.resources, &self.audio, &self.ui, &self.servers));
         if self.audio.config.muted {
             draw_text("Muted [M]", screen_width() - 112.0, 28.0, 22.0, GOLD);
         }
@@ -125,6 +134,7 @@ impl SceneManager {
 
 enum Scene {
     Title { elapsed: f32 },
+    Servers,
     Login(Box<login::Login>),
     Grid(grid::Grid),
     Browser(browser::Browser),
@@ -145,6 +155,7 @@ impl Scene {
     fn name(&self) -> &'static str {
         match self {
             Self::Title { .. } => "Title",
+            Self::Servers => "Servers",
             Self::Login(_) => "Login",
             Self::Grid(_) => "Grid",
             Self::Browser(_) => "Resources",
@@ -163,11 +174,15 @@ impl Scene {
     }
 
     fn update(&mut self, delta: f32, input: &FrameInput, resources: &mut Resources,
-              effects: &mut assets::Effects, audio: &mut Audio, server: &str) -> Option<Self> {
+              effects: &mut assets::Effects, audio: &mut Audio, servers: &mut servers::Picker) -> Option<Self> {
         let pressed = &input.keys_pressed;
         match self {
             Self::Title { elapsed } => {
-                *elapsed += delta;
+                if *elapsed < 0.0 && (input.left.pressed || pressed.contains(&KeyCode::Space)) {
+                    *elapsed = 0.0;
+                } else {
+                    *elapsed += delta.min(0.05);
+                }
                 if pressed.contains(&KeyCode::F10) {
                     return Some(Self::Audio(audio_browser::Browser::new()));
                 }
@@ -184,12 +199,13 @@ impl Scene {
                     return Some(Self::Grid(grid::Grid::new(input)));
                 }
                 if pressed.contains(&KeyCode::Enter) {
-                    return Some(Self::Login(Box::new(login::Login::new(server.into()))));
+                    return Some(Self::Servers);
                 }
             }
+            Self::Servers => return servers.update(input),
             Self::Login(form) => {
                 if form.update(delta, input, resources, effects, audio) {
-                    return Some(Self::Title { elapsed: 0.0 });
+                    return Some(Self::Servers);
                 }
             }
             Self::Grid(grid) => {
@@ -226,20 +242,58 @@ impl Scene {
         None
     }
 
-    fn draw(&self, resources: &Resources, audio: &Audio, ui: &crate::ui::Ui) {
+    fn draw(&self, resources: &Resources, audio: &Audio, ui: &crate::ui::Ui, servers: &servers::Picker) {
         let center = screen_height() * 0.5;
         match self {
             Self::Title { elapsed } => {
-                clear_background(Color::from_rgba(20, 26, 36, 255));
-                ui.title("CROSSGATE", center, 52, WHITE);
-                let alpha = 0.8 + 0.2 * (elapsed * 3.0).cos();
-                ui.center("Enter  -  账号登录", center + 46.0, 24, Color::new(0.5, 0.85, 1.0, alpha));
-                centered_text("F4  -  Grid", center + 78.0, 22, LIGHTGRAY);
-                centered_text("F7  -  Resources", center + 110.0, 22, LIGHTGRAY);
-                centered_text("F8  -  Animations", center + 142.0, 22, LIGHTGRAY);
-                centered_text("F9  -  Offline map", center + 174.0, 22, LIGHTGRAY);
-                centered_text("F10  -  Audio", center + 206.0, 22, LIGHTGRAY);
+                let time = OPENING_SECONDS + *elapsed;
+                let reveal = |start: f32, duration: f32| {
+                    let t = ((time-start)/duration).clamp(0.0,1.0);
+                    t*t*(3.0-2.0*t)
+                };
+                let light = reveal(0.0,0.9);
+                clear_background(Color::new(20.0*light/255.0,26.0*light/255.0,36.0*light/255.0,1.0));
+                let title = reveal(0.18,0.94);
+                ui.title("CROSSGATE",center+16.0*(1.0-title),52,Color::new(1.0,1.0,1.0,title));
+                if *elapsed < 0.0 {
+                    let x = screen_width()*0.5;
+                    let y = center+13.0;
+                    let span = x.min(206.0)*reveal(0.08,1.22);
+                    let glow = reveal(0.0,0.28)*(1.0-reveal(0.96,0.72));
+                    for side in [-1.0,1.0] {
+                        let end = x+side*span;
+                        if span > 0.0 {
+                            draw_line(x,y,end,y,1.0,Color::new(0.94,0.79,0.52,0.65*glow));
+                        }
+                        draw_circle(end,y,9.0,Color::new(1.0,0.78,0.42,0.12*glow));
+                        draw_poly(end,y,4,4.0,0.0,Color::new(1.0,0.91,0.70,glow));
+                    }
+                }
+                let alpha = 0.8 + 0.2 * (elapsed.max(0.0) * 3.0).cos();
+                ui.center("Enter  -  选择服务器",center+46.0,24,Color::new(0.5,0.85,1.0,alpha*reveal(0.92,0.46)));
+                let tools = ["F4  Grid","F7  Resources","F8  Animations","F9  Offline map","F10  Audio"];
+                let widths = tools.map(|label| ui.width(label,16));
+                let available = screen_width()-32.0;
+                let fits = |n| widths.chunks(n).all(|row| {
+                    row.iter().sum::<f32>() + 24.0*(row.len()-1) as f32 <= available
+                });
+                let cols = [5,3,2].into_iter().find(|&n| fits(n)).unwrap_or(1);
+                let mut y = screen_height()-20.0-(tools.len().div_ceil(cols)-1) as f32*24.0;
+                if y > center+78.0 {
+                    for (row,items) in tools.chunks(cols).enumerate() {
+                        let start = row*cols;
+                        let width = widths[start..start+items.len()].iter().sum::<f32>() + 24.0*(items.len()-1) as f32;
+                        let mut x = (screen_width()-width)*0.5;
+                        for (i,label) in items.iter().enumerate() {
+                            let alpha = reveal(1.1+(start+i) as f32*0.08,0.38);
+                            ui.label(label,x,y,16,Color::new(0.59,0.65,0.73,alpha));
+                            x += widths[start+i]+24.0;
+                        }
+                        y += 24.0;
+                    }
+                }
             }
+            Self::Servers => servers.draw(ui),
             Self::Login(form) => form.draw(ui, resources),
             Self::Grid(grid) => grid.draw(),
             Self::Browser(browser) => browser.draw(resources),

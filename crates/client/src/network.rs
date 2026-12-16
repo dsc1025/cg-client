@@ -132,6 +132,8 @@ impl Wire {
 }
 
 impl Connection {
+    pub const LOGIN_LIMITS: [usize; 2] = [31, 15];
+
     pub fn connect(server: String, user: &str, pass: &str) -> Result<Self, String> {
         fn field(value: &str, limit: usize, name: &str) -> Result<Vec<u8>, String> {
             if value.is_empty() || value.len() > limit || value.chars().any(char::is_whitespace) {
@@ -140,7 +142,8 @@ impl Connection {
             Ok(value.as_bytes().to_vec())
         }
         let mut wire = Wire {
-            account: field(user, 31, "账号")?, password: field(pass, 15, "密码")?,
+            account: field(user, Self::LOGIN_LIMITS[0], "账号")?,
+            password: field(pass, Self::LOGIN_LIMITS[1], "密码")?,
             tx: [0xba,0x42,0x5d,0x13,0x98,0xbf,0x47,0x39,0x85,0x04,0x1a,0x0f,0x5e,0x4c,0x9f,0x25],
             rx: [0xa7,0x8b,0x76,0x1b,0xf9,0x7e,0x95,0x25,0xb8,0xbf,0xb1,0x0f,0x46,0xea,0x39,0x30],
         };

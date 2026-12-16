@@ -1,26 +1,56 @@
+mod accounts;
+mod creation;
+mod roles;
+
 use macroquad::{prelude::*, miniquad::window};
 use cg_core::resources::Resources;
 use crate::{audio::Audio, input::FrameInput, network::{Connection, integer, number}, ui::{clicked, Edit, Ui}};
 use super::{assets::Effects, desktop::Desktop, messages::Messages, world::{Battle, Online}};
 
-struct Role {
-    label: String,
-    registration: i32,
-    image: u32,
+use roles::Role;
+
+struct LoginLayout {
+    fields: [Rect; 2],
+    remember: Rect,
+    submit: Rect,
+    back: Rect,
+}
+
+impl LoginLayout {
+    fn new() -> Self {
+        let w = (screen_width()-132.0).clamp(184.0,330.0);
+        let x = ((screen_width()-w)*0.5).round();
+        let y = (screen_height()*0.5-100.0).round().min(screen_height()-308.0).max(100.0);
+        let fields = std::array::from_fn(|i| Rect::new(x,y+i as f32*62.0,w,42.0));
+        let remember = Rect::new(x,y+112.0,112.0,30.0);
+        let submit = Rect::new(x,y+154.0,w,42.0);
+        let back = Rect::new(x,y+258.0,w,42.0);
+        Self { fields, remember, submit, back }
+    }
 }
 
 #[derive(PartialEq, Eq)]
-enum State { Form, Auth, List, Choose, Entering, Loading, Playing, Saving, Closed }
+enum State {
+    Form, Auth, List, Choose, Checking, Creating, ConfirmDelete(i32), Deleting(i32),
+    RefreshDeleted(i32), Entering, Loading, Playing, LoggingOut, Returning, Saving, Closed,
+}
 
 pub struct Login {
     fields: [Edit; 2],
+    saved_account: Option<String>,
+    remember: bool,
+    save_warning: String,
     focus: usize,
     state: State,
     message: String,
     server: String,
+    server_name: String,
     connection: Option<Connection>,
     roles: Vec<Role>,
+    creation: creation::Creation,
     selected: usize,
+    reconnect: bool,
+    resume_role: Option<i32>,
     deadline: f64,
     ping: f64,
     pong: f64,
@@ -34,33 +64,81 @@ pub struct Login {
     battle: Battle,
 }
 
-fn row(i: usize) -> Rect {
-    Rect::new(screen_width() * 0.5 - 165.0, screen_height() * 0.5 - 93.0 + 67.0 * i as f32, 330.0, 42.0)
-}
-
 impl Login {
-    pub fn new(server: String) -> Self {
-        window::set_ime_enabled(true);
-        Self {
-            fields: Default::default(), focus: 0, state: State::Form, server,
+    pub fn new(server: String, server_name: String) -> Self {
+        let mut login = Self {
+            fields: Default::default(), focus: 0, state: State::Form, server, server_name,
+            saved_account: None, remember: false, save_warning: String::new(),
             connection: None, message: String::new(), roles: Vec::new(), selected: 0,
+            creation: Default::default(),
+            reconnect: false, resume_role: None,
             deadline: 0.0, ping: 0.0, pong: 0.0, player: None, world: None,
             map_revision: 0,
             last_clock: 0.0, entered_at: 0.0,
             messages: Messages::default(),
             desktop: Desktop::new(),
             battle: Battle::default(),
+        };
+        match accounts::last(&login.server) {
+            Ok(Some(name)) => {
+                match accounts::password::get(&login.server,&name) {
+                    Ok(Some(password)) => {
+                        login.fields[1] = Edit::filled(password);
+                        login.saved_account = Some(name.clone());
+                        login.remember = true;
+                    }
+                    Ok(None) => {}
+                    Err(_) => login.message = "无法读取已保存的密码，请手动输入".into(),
+                }
+                login.fields[0] = Edit::filled(name);
+                login.focus_field(1);
+            }
+            Ok(None) => login.focus_field(0),
+            Err(_) => {
+                login.focus_field(0);
+                login.message = "无法读取上次登录账号".into();
+            }
         }
+        login
     }
 
     pub fn editing(&self) -> bool { self.state == State::Form }
 
+    fn login_screen(&self) -> bool {
+        !self.creation.active() && matches!(self.state, State::Form | State::Auth | State::List)
+    }
+
+    fn focus_field(&mut self, index: usize) {
+        self.focus = index;
+        window::set_ime_enabled(index == 0);
+    }
+
+    fn validate(&mut self, index: usize) -> bool {
+        let name = ["账号","密码"][index];
+        let value = &self.fields[index].value;
+        let limit = Connection::LOGIN_LIMITS[index];
+        self.message = if value.is_empty() {
+            format!("请输入{name}")
+        } else if value.chars().any(char::is_whitespace) {
+            format!("{name}不能包含空白字符")
+        } else if value.len() > limit {
+            format!("{name}最多允许 {limit} 个 UTF-8 字节")
+        } else {
+            return true;
+        };
+        self.focus_field(index);
+        false
+    }
+
     pub(super) fn screen(&self) -> super::Screen {
         use super::Screen;
+        if self.creation.naming { return Screen::Scene("CreatePoints"); }
+        if self.creation.active() { return Screen::Scene("Create"); }
         if self.battle.active && self.world.is_some() { return Screen::Battle; }
         if self.world.is_some() { return Screen::Map(self.map_revision); }
         match self.state {
-            State::Choose | State::Entering | State::Loading => Screen::Roles,
+            State::Choose | State::Entering | State::Loading | State::LoggingOut | State::Returning => Screen::Roles,
+            State::ConfirmDelete(_) | State::Deleting(_) | State::RefreshDeleted(_) => Screen::Scene("DeleteRole"),
             _ => Screen::Scene("Login"),
         }
     }
@@ -69,12 +147,15 @@ impl Login {
         self.battle.active || self.world.as_ref().is_none_or(Online::ready)
     }
 
-    pub fn text_focus(&self) -> bool { self.editing() || self.messages.editing() || self.desktop.editing() }
+    pub fn text_focus(&self) -> bool { self.editing() || self.creation.naming || self.messages.editing() || self.desktop.editing() }
 
     pub fn in_world(&self) -> bool { self.world.is_some() }
 
+    pub fn saving(&self) -> bool { matches!(self.state, State::Saving | State::LoggingOut) }
+
     pub fn modal(&self) -> bool {
-        self.messages.modal() || self.desktop.modal() || self.battle.active
+        matches!(self.state, State::ConfirmDelete(_) | State::Deleting(_) | State::RefreshDeleted(_))
+            || self.creation.active() || self.messages.modal() || self.desktop.modal() || self.battle.active
     }
 
     fn wait(&mut self, state: State, message: &str) {
@@ -89,35 +170,132 @@ impl Login {
         let (code, text) = rest.split_once(' ').unwrap_or((rest, ""));
         match op {
             "LOh" => self.pong = get_time(),
-            "HMNy" if self.state == State::Saving => {
-                if code != "successful" { return Err(format!("角色保存失败  {text}")); }
-                self.state = State::Closed;
+            "HMNy" if self.saving() => {
+                if code != "successful" {
+                    return Err(match text.trim() {
+                        "Not Logged in" => "服务器登录状态已失效".into(),
+                        "Cannot save" | "" => "服务器未能保存角色".into(),
+                        reason => format!("角色保存失败  {reason}"),
+                    });
+                }
+                if self.state == State::Saving {
+                    self.state = State::Closed;
+                    return Ok(());
+                }
+                self.resume_role = self.roles.get(self.selected).map(|role| role.registration);
+                self.world = None;
+                self.player = None;
+                self.messages = Messages::default();
+                self.desktop = Desktop::new();
+                self.battle = Battle::default();
+                self.creation = Default::default();
+                self.pong = get_time();
+                self.ping = self.pong;
+                audio.select_scene(audio.config.title_bgm);
+                let refresh = connection.send("Gp".into());
+                self.wait(State::Returning,"正在刷新角色列表");
+                refresh.map_err(|_| "角色已保存，无法请求角色列表".to_owned())?;
             }
-            _ if self.state == State::Saving => {}
+            _ if self.saving() => {}
             "whV" if self.state == State::Auth => {
-                if code != "0" || text == "block" { return Err(format!("登录失败  {code}  {text}")); }
+                if text == "block" { return Err("账号登录受限，请联系管理员".into()); }
+                match code {
+                    "0" => {}
+                    "1" => return Err("客户端版本与服务器不匹配".into()),
+                    "3" => return Err("认证失败，请核对账号和密码".into()),
+                    _ => return Err(format!("登录失败（错误码 {code}）  {}",if text == "faild" { "" } else { text })),
+                }
+                let password = std::mem::take(&mut self.fields[1]).value;
+                let name = &self.fields[0].value;
+                self.save_warning.clear();
+                match accounts::save(&self.server,name) {
+                    Ok(()) => {
+                        let value = self.remember.then_some(password.as_str());
+                        if accounts::password::set(&self.server,name,value).is_err() {
+                            self.save_warning = "无法更新系统保存的密码".into();
+                        } else {
+                            self.saved_account = self.remember.then(|| name.clone());
+                        }
+                    }
+                    Err(_) => self.save_warning = "无法保存本地账号记录".into(),
+                }
                 connection.send("Gp".into())?;
+                self.creation = Default::default();
                 self.pong = get_time();
                 self.ping = self.pong;
                 self.wait(State::List, "正在读取角色列表");
             }
-            "Daj" if self.state == State::List => {
-                if code != "0" { return Err(format!("角色列表不可用  {text}")); }
+            "DZ" if self.state == State::Creating => {
+                if code == "successful" {
+                    self.creation.registration = text.split_whitespace().next().and_then(integer);
+                    self.creation.set_trial(0);
+                    connection.send("Gp".into())?;
+                    self.wait(State::List,"创建成功，正在刷新角色列表");
+                } else {
+                    self.state = State::Choose;
+                    self.creation.failed(if text.contains("DuplicateCharName") {
+                        "角色名称已被使用，请换一个名字"
+                    } else if text.contains("option data is invalid") {
+                        "初始点数无效，请重新分配"
+                    } else { "创建失败，请检查角色名称及初始点数" });
+                }
+            }
+            "oy" => {
+                let State::Deleting(id) = self.state else { return Ok(()) };
+                if code == "successful" {
+                    self.creation.set_trial(0);
+                    connection.send("Gp".into())?;
+                    self.wait(State::RefreshDeleted(id),"正在刷新角色列表");
+                } else {
+                    self.state = State::Choose;
+                    self.message = match text.trim() {
+                        "authorization required" => "认证已失效，请重新登录".into(),
+                        "Already Logged in" => "账号已登录，无法删除角色".into(),
+                        "delete failed guildIDNotGet" => "无法读取角色信息，请重新登录".into(),
+                        "delete failed" => "角色删除失败".into(),
+                        "" => "服务器未允许删除角色".into(),
+                        reason => reason.to_owned(),
+                    };
+                }
+            }
+            "PfM" if matches!(self.state, State::List | State::Checking | State::RefreshDeleted(_) | State::Returning) => {
+                self.creation.set_trial(integer(code).unwrap_or(0));
+            }
+            "Daj" if matches!(self.state, State::List | State::Checking | State::RefreshDeleted(_) | State::Returning) => {
+                if code != "0" {
+                    return Err(match text.trim() {
+                        "Already Logged in" => "此账号已登录".into(),
+                        "authorization required" => "认证已失效，请重新登录".into(),
+                        _ => format!("无法读取角色列表（错误码 {code}）  {text}"),
+                    });
+                }
                 self.roles.clear();
                 let mut parts = text.split_terminator('|');
                 while let Some(name) = parts.next() {
                     let data = parts.next().ok_or("角色记录不完整")?;
                     let values: Vec<_> = data.split("\\z").collect();
-                    if values.len() < 19 { return Err("角色字段不完整".into()); }
-                    self.roles.push(Role {
-                        label: format!("{}   Lv.{}   {}", name, values[2], values[15]),
-                        registration: values[14].parse().map_err(|_| "角色编号无效")?,
-                        image: values[17].parse().unwrap_or(0),
-                    });
+                    self.roles.push(Role::parse(name,&values,resources)?);
                 }
-                self.selected = 0;
+                self.roles.sort_by_key(|role| role.place);
+                let preferred = self.creation.registration.or(self.resume_role.take());
+                self.selected = self.roles.iter().position(|r| Some(r.registration) == preferred).unwrap_or(0);
+                self.reconnect = false;
+                self.message.clear();
+                if let State::RefreshDeleted(id) = self.state {
+                    self.message = if self.roles.iter().any(|role| role.registration == id) {
+                        "角色仍在列表中，请重新登录核实"
+                    } else { "角色已删除" }.into();
+                }
+                if self.state == State::Checking {
+                    if let Some(request) = self.creation.request(&self.roles) {
+                        connection.send(request)?;
+                        self.wait(State::Creating,"正在创建角色");
+                        return Ok(());
+                    }
+                    self.message = "角色位置或可选形象已变化，请重新选择".into();
+                }
+                self.creation.finish();
                 self.state = State::Choose;
-                self.message = if self.roles.is_empty() { "账号下暂无角色".into() } else { String::new() };
             }
             "hPUd" if self.state == State::Entering => {
                 if code != "successful" { return Err(format!("进入世界失败  {text}")); }
@@ -162,6 +340,9 @@ impl Login {
                 self.battle = Battle::default();
                 self.messages.change_map();
                 let next = Online::new(rest, self.player.ok_or("缺少玩家编号")?, image, resources, audio, connection)?;
+                if self.world.is_none() {
+                    for role in &mut self.roles { role.release_preview(); }
+                }
                 self.world = Some(next);
                 self.map_revision = self.map_revision.wrapping_add(1);
                 self.state = State::Playing;
@@ -179,31 +360,65 @@ impl Login {
             effects: &mut Effects, audio: &mut Audio) -> Result<(), String> {
         let key = |k| input.keys_pressed.contains(&k);
         if self.editing() {
+            let layout = LoginLayout::new();
+            if cfg!(windows) && clicked(input,layout.remember) {
+                if self.remember && self.saved_account.as_ref() == Some(&self.fields[0].value) {
+                    if accounts::password::set(&self.server,&self.fields[0].value,None).is_err() {
+                        self.message = "无法清除已保存的密码".into();
+                        return Ok(());
+                    }
+                    self.saved_account = None;
+                    self.fields[1] = Edit::default();
+                    self.focus_field(1);
+                }
+                self.remember = !self.remember;
+                self.message.clear();
+                return Ok(());
+            }
             let mut focus = self.focus;
             if key(KeyCode::Tab) { focus ^= 1; }
             for i in 0..2 {
-                if clicked(input, row(i)) { focus = i; }
+                if clicked(input, layout.fields[i]) { focus = i; }
             }
+            if focus != self.focus { self.focus_field(focus); }
+            if !input.text.is_empty() || key(KeyCode::Backspace) || key(KeyCode::Delete) {
+                self.message.clear();
+            }
+            let before = (focus == 0).then(|| self.fields[0].value.clone());
             self.fields[focus].update(input, 51);
+            if let Some(name) = before.filter(|name| name != &self.fields[0].value) {
+                self.resume_role = None;
+                self.reconnect = false;
+                if self.saved_account.as_ref() == Some(&name) {
+                    self.fields[1] = Edit::default();
+                    self.remember = false;
+                }
+            }
             let enter = key(KeyCode::Enter) && input.text.is_empty();
-            if enter && focus == 0 && self.fields[1].value.is_empty() { focus = 1; }
-            else if enter || clicked(input, row(2)) {
+            if enter || clicked(input, layout.submit) {
+                if !self.validate(0) { return Ok(()); }
+                if enter && focus == 0 && self.fields[1].value.is_empty() {
+                    self.focus_field(1);
+                    return Ok(());
+                }
+                if !self.validate(1) { return Ok(()); }
                 let conn = Connection::connect(self.server.clone(), &self.fields[0].value, &self.fields[1].value)?;
                 self.connection = Some(conn);
-                self.fields[1] = Edit::default();
+                if !self.remember { self.fields[1] = Edit::default(); }
                 window::set_ime_enabled(false);
                 self.wait(State::Auth, "正在连接并验证账号");
                 return Ok(());
             }
-            if focus != self.focus { window::set_ime_enabled(focus == 0); }
-            self.focus = focus;
             return Ok(());
         }
         let revision = self.map_revision;
+        let choosing = self.state == State::Choose;
         for _ in 0..128 {
             match self.connection.as_ref().ok_or("连接已关闭")?.incoming.try_recv() {
                 Ok(line) => {
+                    let logging_out = self.state == State::LoggingOut;
                     self.packet(&line?, resources, audio)?;
+                    if logging_out && self.state == State::Returning { effects.pending.clear(); }
                     if self.state == State::Closed { return Ok(()); }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -211,11 +426,11 @@ impl Login {
             }
         }
         let connection = self.connection.as_ref().ok_or("连接已关闭")?;
-        if self.state == State::Saving {
+        if self.saving() {
             if get_time() > self.deadline { return Err("未收到角色保存确认".into()); }
             return Ok(());
         }
-        if matches!(self.state, State::Choose | State::Playing) {
+        if matches!(self.state, State::Choose | State::ConfirmDelete(_) | State::Playing) {
             if get_time() - self.pong > 60.0 { return Err("服务器心跳超时".into()); }
             if get_time() - self.ping > 15.0 {
                 connection.send("Or ping".into())?;
@@ -238,34 +453,80 @@ impl Login {
                 self.desktop.update(input,connection,resources,world.stationary_tile())
             };
             world.update(dt, input, resources, effects, connection, &mut self.messages, panel_input)?;
-        } else if self.state == State::Choose {
-            let n = self.roles.len();
-            if n == 0 { return Ok(()); }
-            if key(KeyCode::Up) { self.selected = (self.selected + n - 1) % n; }
-            if key(KeyCode::Down) { self.selected = (self.selected + 1) % n; }
-            let start = self.selected / 3 * 3;
-            for i in start..(start + 3).min(n) {
-                if clicked(input, row(i-start)) { self.selected = i; }
+        } else if let State::ConfirmDelete(id) = self.state {
+            let layout = roles::Layout::new();
+            if layout.cancel_delete(input) {
+                self.state = State::Choose;
+                self.message.clear();
+            } else if clicked(input,layout.confirm) {
+                if !input.keys_down.contains(&KeyCode::LeftControl) && !input.keys_down.contains(&KeyCode::RightControl) {
+                    self.message = "请按住 Ctrl 键确认".into();
+                } else if self.roles.get(self.selected).is_some_and(|role| role.registration == id && !role.guild_leader) {
+                    connection.send(format!("Godf {}",number(id)))?;
+                    self.wait(State::Deleting(id),"正在删除角色");
+                } else {
+                    self.state = State::Choose;
+                    self.message = "角色信息已变化，请重新选择".into();
+                }
             }
-            if key(KeyCode::Enter) || clicked(input, row(3)) {
+        } else if self.state == State::Choose {
+            let idle = FrameInput::default();
+            let input = if choosing { input } else { &idle };
+            let layout = roles::Layout::new();
+            let previous = self.selected;
+            if self.creation.active() {
+                if self.creation.update(input,resources) {
+                    window::set_ime_enabled(false);
+                    connection.send("Gp".into())?;
+                    self.creation.set_trial(0);
+                    self.wait(State::Checking,"正在核对角色位置");
+                }
+            } else if clicked(input,layout.delete) && !self.roles.is_empty() {
+                let role = &self.roles[self.selected];
+                if role.guild_leader {
+                    self.message = "家族负责人无法删除，请先移交职务".into();
+                } else {
+                    self.message.clear();
+                    self.state = State::ConfirmDelete(role.registration);
+                }
+            } else if let Some(place) = layout.create_slot(&self.roles,input) {
+                self.creation.open(place,resources);
+            } else if layout.update(&mut self.roles,&mut self.selected,input,resources,dt) {
+                self.creation = Default::default();
                 connection.send(format!("emRV {} 0 0", number(self.roles[self.selected].registration)))?;
                 self.wait(State::Entering, "正在进入世界");
+            } else if self.selected != previous {
+                self.message.clear();
             }
         } else if get_time() > self.deadline {
-            return Err("服务器响应超时".into());
+            return Err(match self.state {
+                State::Auth => "登录认证超时，请重试",
+                State::Returning => "角色已保存，刷新角色列表超时，请重新登录",
+                State::Checking => "核对角色位置超时，未提交创建",
+                State::Creating => "未收到建角结果，请重新登录查看角色列表",
+                State::Deleting(_) => "未收到删除结果，请重新登录核实",
+                State::RefreshDeleted(_) => "删除后刷新列表超时，请重新登录核实",
+                State::List if self.creation.active() => "角色已创建，请重新登录查看角色列表",
+                State::List => "读取角色列表超时，请重新登录",
+                _ => "服务器响应超时",
+            }.into());
         }
         Ok(())
     }
 
     pub fn take_quit(&mut self) -> bool { std::mem::take(&mut self.desktop.quit) }
 
-    pub fn request_leave(&mut self) -> bool {
+    pub fn request_leave(&mut self, quit: bool) -> bool {
         match self.state {
+            State::LoggingOut => {
+                if quit { self.state = State::Saving; }
+                false
+            }
             State::Saving => false,
             State::Playing | State::Loading => {
                 if let Some(connection) = &self.connection {
                     match connection.send("WA".into()) {
-                        Ok(()) => self.wait(State::Saving, "正在保存角色"),
+                        Ok(()) => self.wait(if quit { State::Saving } else { State::LoggingOut }, "正在保存角色"),
                         Err(error) => self.message = error,
                     }
                 }
@@ -277,9 +538,12 @@ impl Login {
 
     pub fn update(&mut self, dt: f32, input: &FrameInput, resources: &mut Resources,
                   effects: &mut Effects, audio: &mut Audio) -> bool {
-        if !self.modal() && (input.keys_pressed.contains(&KeyCode::F2) || (self.world.is_none() && clicked(input, row(4))))
-            && self.request_leave() {
-            return true;
+        let back = if self.login_screen() {
+            let layout = LoginLayout::new();
+            clicked(input,layout.back)
+        } else { self.world.is_none() && clicked(input,roles::Layout::new().back) };
+        if !self.modal() && (input.keys_pressed.contains(&KeyCode::F2) || back) {
+            if self.request_leave(false) { return true; }
         }
         if let Err(message) = self.tick(dt, input, resources, effects, audio) {
             if matches!(self.state, State::Playing | State::Loading) {
@@ -287,17 +551,39 @@ impl Login {
                 log::warn!("World connection ended: {message}; online {:.1}s, last echo {:.1}s ago, last clock queued {:.1}s ago",
                     now - self.entered_at, now - self.pong, now - self.last_clock);
             }
+            let interrupted = self.saving() || matches!(self.state, State::Entering | State::Loading | State::Playing | State::Choose | State::Returning);
+            if interrupted {
+                self.reconnect = true;
+                self.resume_role = self.roles.get(self.selected).map(|role| role.registration);
+            }
+            let saving = self.saving();
             self.connection = None;
             self.world = None;
+            self.roles.clear();
+            self.selected = 0;
+            effects.pending.clear();
             self.messages = Messages::default();
             self.desktop = Desktop::new();
             self.battle = Battle::default();
             self.player = None;
             self.state = State::Form;
-            self.message = message;
-            self.focus = 1;
-            window::set_ime_enabled(false);
+            self.creation = Default::default();
+            self.message = if saving {
+                format!("{message}。保存未确认，请重新登录核实")
+            } else if interrupted {
+                format!("{message}。可重新登录，若账号仍在线请稍后再试")
+            } else { message };
+            self.fields[1] = Edit::default();
+            if interrupted && self.remember && self.saved_account.as_ref() == Some(&self.fields[0].value) {
+                if let Ok(Some(password)) = accounts::password::get(&self.server,&self.fields[0].value) {
+                    self.fields[1] = Edit::filled(password);
+                }
+            }
+            self.focus_field(1);
             audio.select_scene(audio.config.title_bgm);
+        }
+        if std::mem::take(&mut self.desktop.logout) && self.state == State::Playing {
+            self.request_leave(false);
         }
         self.state == State::Closed
     }
@@ -318,25 +604,47 @@ impl Login {
             return;
         }
         clear_background(Color::from_rgba(17, 24, 34, 255));
-        let y = row(0).y;
-        ui.center(if self.state == State::Choose { "选择角色" } else { "账号登录" }, y - 71.0, 36, WHITE);
-        ui.center(&self.server, y - 38.0, 18, SKYBLUE);
-        if self.editing() {
-            for i in 0..2 {
-                let r = row(i);
-                ui.label(["账号", "密码"][i], r.x - 59.0, r.y + 28.0, 21, LIGHTGRAY);
-                self.fields[i].draw(ui, r, i == self.focus, i == 1);
+        if self.login_screen() {
+            let layout = LoginLayout::new();
+            let first = layout.fields[0];
+            ui.center("账号登录",first.y-66.0,36,WHITE);
+            ui.center(&self.server_name,first.y-32.0,18,SKYBLUE);
+            for (i,r) in layout.fields.iter().copied().enumerate() {
+                ui.label(["账号","密码"][i],r.x-59.0,r.y+28.0,21,LIGHTGRAY);
+                self.fields[i].draw(ui,r,self.editing() && self.focus == i,i == 1);
             }
-            ui.button(row(2), "登录   Enter", true);
-        } else if self.state == State::Choose && !self.roles.is_empty() {
-            let start = self.selected / 3 * 3;
-            for (i, role) in self.roles.iter().enumerate().skip(start).take(3) {
-                ui.button(row(i-start), &role.label, self.selected == i);
+            let pending = !self.editing();
+            if pending {
+                ui.center(&self.message,first.y+128.0,18,SKYBLUE);
+                ui.progress(Rect::new(first.x,first.y+140.0,first.w,4.0),
+                    (1.0-(self.deadline-get_time())/20.0) as f32,SKYBLUE);
+                draw_rectangle(layout.submit.x,layout.submit.y,layout.submit.w,layout.submit.h,DARKGRAY);
+                let label = if self.state == State::Auth { "认证中" } else { "读取角色中" };
+                ui.label(label,layout.submit.x+(layout.submit.w-ui.width(label,18))*0.5,layout.submit.y+27.0,18,LIGHTGRAY);
+            } else {
+                if cfg!(windows) {
+                    let r = layout.remember;
+                    draw_rectangle_lines(r.x,r.y+7.0,16.0,16.0,2.0,SKYBLUE);
+                    if self.remember { draw_rectangle(r.x+3.0,r.y+10.0,10.0,10.0,SKYBLUE); }
+                    ui.label("记住密码",r.x+24.0,r.y+21.0,18,LIGHTGRAY);
+                }
+                for (i,line) in ui.wrap(&self.message,first.w+60.0,17).iter().take(3).enumerate() {
+                    ui.center(line,first.y+213.0+i as f32*19.0,17,GOLD);
+                }
+                ui.button_sized(layout.submit,if self.reconnect { "重新登录  Enter" } else { "登录  Enter" },true,21);
             }
-            ui.button(row(3), &format!("进入世界   Enter   {}/{}", self.selected+1, self.roles.len()), true);
+            ui.button_sized(layout.back,if pending { "取消  F2" } else { "返回选服  F2" },false,21);
+            return;
         }
-        ui.center(&self.message, row(3).y + 27.0, 19, GOLD);
-        ui.button(row(4), "返回标题   F2", false);
+        let notice = if self.message.is_empty() { &self.save_warning } else { &self.message };
+        if matches!(self.state, State::ConfirmDelete(_) | State::Deleting(_) | State::RefreshDeleted(_)) {
+            let pending = !matches!(self.state, State::ConfirmDelete(_));
+            roles::Layout::new().draw_delete(ui,&self.roles[self.selected],&self.message,pending);
+        } else if self.creation.active() {
+            self.creation.draw(ui,(self.state != State::Choose).then_some(self.message.as_str()));
+        } else {
+            roles::Layout::new().draw(ui,&self.roles,self.selected,&self.server_name,notice,self.state != State::Choose);
+        }
     }
 }
 

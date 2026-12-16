@@ -289,6 +289,10 @@ pub struct Edit {
 }
 
 impl Edit {
+    pub fn filled(value: String) -> Self {
+        Self { cursor: value.len(), value }
+    }
+
     pub fn update(&mut self, input: &FrameInput, limit: usize) {
         let key = |k| input.keys_pressed.contains(&k);
         let prev = self.value[..self.cursor].char_indices().next_back().map_or(0, |(i, _)| i);

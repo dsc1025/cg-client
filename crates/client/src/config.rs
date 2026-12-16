@@ -25,6 +25,13 @@ impl Default for AudioConfig {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Server {
+    pub name: String,
+    pub address: String,
+}
+
+#[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub window_width: i32,
@@ -38,6 +45,7 @@ pub struct Config {
     pub warp_file: Option<PathBuf>,
     pub font_file: Option<PathBuf>,
     pub server: String,
+    pub servers: Vec<Server>,
     pub audio: AudioConfig,
 }
 
@@ -55,6 +63,7 @@ impl Default for Config {
             warp_file: None,
             font_file: None,
             server: "192.168.0.201:19032".into(),
+            servers: Vec::new(),
             audio: AudioConfig::default(),
         }
     }
@@ -71,6 +80,9 @@ impl Config {
             log::warn!("{}: {error}. Using defaults.", path.display());
             Self::default()
         });
+        if config.servers.is_empty() {
+            config.servers.push(Server { name: String::new(), address: config.server.clone() });
+        }
         if let Some(base) = path.parent() {
             config.resource_dir = base.join(&config.resource_dir);
             config.warp_file = config.warp_file.map(|path| base.join(path));

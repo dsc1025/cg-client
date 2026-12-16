@@ -31,7 +31,7 @@ pub async fn run(config: Config) {
     let mut limiter = FrameLimiter::new(config.target_fps);
     client.start();
     let mut scenes = SceneManager::new(resources, &config.resource_dir, config.audio,
-        config.server, crate::ui::Ui::new(config.font_file.as_deref()));
+        config.servers, crate::ui::Ui::new(config.font_file.as_deref()));
     log::debug!("Game loop started");
 
     while client.state() == State::Running {
@@ -61,7 +61,7 @@ pub async fn run(config: Config) {
         }
         scenes.play_audio().await;
         scenes.draw();
-        renderer.draw_overlay(delta, &input);
+        if !scenes.opening() { renderer.draw_overlay(delta, &input); }
         limiter.wait();
         next_frame().await;
     }

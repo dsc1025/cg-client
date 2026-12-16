@@ -16,7 +16,7 @@ fn distance(a: Tile, b: Tile) -> u32 {
 }
 
 fn route(map: &Map, start: Tile, goal: Tile) -> Option<VecDeque<Tile>> {
-    if !map.walkable(start) || !map.walkable(goal) { return None; }
+    if !map.walkable(goal) { return None; }
     let first = map.index(start)?;
     let target = map.index(goal)?;
     let mut costs = vec![u32::MAX; map.cells.len()];

@@ -21,6 +21,39 @@ struct Actor {
     player: Playback,
 }
 
+pub(super) struct RolePreview {
+    actor: Actor,
+    textures: Textures,
+}
+
+impl RolePreview {
+    pub fn new(resources: &Resources, image: u32) -> Option<Self> {
+        let mut actor = online::actor(resources,image)?;
+        let clips = &actor.animation.clips;
+        actor.clip = clips.iter().position(|c| c.action == 0 && c.direction == 4)
+            .or_else(|| clips.iter().position(|c| c.action == 0))?;
+        if clips[actor.clip].frames.is_empty() { return None; }
+        Some(Self { actor, textures: Textures::default() })
+    }
+
+    pub fn update(&mut self, resources: &mut Resources, dt: f32) {
+        let a = &mut self.actor;
+        let clip = &a.animation.clips[a.clip];
+        a.player.advance(clip,dt.min(0.1),true,|_| {});
+        self.textures.begin();
+        self.textures.prepare((a.pack,clip.frames[a.player.index].row as u64),resources);
+    }
+
+    pub fn draw(&self, x: f32, y: f32) -> bool {
+        let a = &self.actor;
+        let clip = &a.animation.clips[a.clip];
+        let Some(sprite) = self.textures.actor(a.pack,clip,a.player.index,WorldPoint { x:0.0, y:0.0 })
+            else { return false };
+        draw_sprites(&Camera::default(),ScreenPoint { x, y },[sprite]);
+        true
+    }
+}
+
 impl Actor {
     fn load(resources: &Resources) -> Option<Self> {
         let archive = resources.animations.first()?;
@@ -109,7 +142,9 @@ impl Level {
                         || top > view.y / zoom || top + (pic.size.1 as f32) < -view.y / zoom {
                         continue;
                     }
-                    let layer = if object && !pic.ground { Layer::Object } else { Layer::Ground };
+                    let layer = if !object || pic.ground { Layer::Ground }
+                        else if pic.footprint == (1,1) { Layer::Object }
+                        else { Layer::Scenery(pic.footprint.0,pic.footprint.1) };
                     self.textures.prepare(pic.key, resources);
                     self.visible.push((tile, pic, layer));
                 }
@@ -170,12 +205,12 @@ impl Level {
                 sprite.size = vec2(w as f32, h as f32);
                 sprite.anchor = -vec2(pic.offset.0 as f32, pic.offset.1 as f32) / sprite.size;
             }
-            if layer == Layer::Object {
+            if layer != Layer::Ground {
                 if let Some(walker) = &self.walker {
                     let pos = walker.position();
                     let left = sprite.position.x + pic.offset.0 as f32;
                     let top = sprite.position.y + pic.offset.1 as f32;
-                    if sprite.position.y > pos.y && (left..left + sprite.size.x).contains(&pos.x)
+                    if sprite.depth_at(pos.x) > pos.y && (left..left + sprite.size.x).contains(&pos.x)
                         && (top..top + sprite.size.y).contains(&(pos.y - 24.0))
                     {
                         sprite.tint.a = 0.45;

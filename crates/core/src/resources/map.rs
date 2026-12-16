@@ -52,8 +52,8 @@ pub struct Picture {
     pub offset: (i32, i32),
     pub size: (u32, u32),
     pub ground: bool,
-    blocked: bool,
-    footprint: (u8, u8),
+    pub footprint: (u8, u8),
+    passage: u8,
 }
 
 #[derive(Clone, Default)]
@@ -110,8 +110,8 @@ impl Resources {
                         offset: (dword(entry, 12) as i32, dword(entry, 16) as i32),
                         size: (dword(entry, 20), dword(entry, 24)),
                         ground: entry[31] == 1,
-                        blocked: entry[30] & 1 == 0,
                         footprint: (entry[28].max(1), entry[29].max(1)),
+                        passage: entry[30] & 3,
                     });
                 }
             }
@@ -177,37 +177,30 @@ fn build(id: u32, width: u32, height: u32, tiles: &TileIndex, cuts: Option<Vec<u
         let mut cells = Vec::with_capacity(n);
         let mut pictures = HashMap::new();
         let mut margin = (32.0_f32, 24.0_f32);
-        let mut blocked = vec![false; n];
         for i in 0..n {
             let (ground, object, flag) = read(i);
             let exit = flag & 0xff == 10;
-            let mut walkable = ground != 0 && flag & 0xff00 == 0xc000;
+            let mut ground_passage = 0;
+            let mut object_passage = 1;
             for (id, is_object) in [(ground, false), (object, true)] {
                 if id == 0 || (is_object && (200..=265).contains(&id)) { continue; }
                 let Some(pic) = picture(tiles, cuts.as_deref(), id, is_object) else {
-                    walkable = false;
+                    if is_object { object_passage = 0; }
                     continue;
                 };
+                if is_object { object_passage = pic.passage; } else { ground_passage = pic.passage; }
                 if pictures.insert((id, is_object), pic).is_none() {
                     let (x, y) = (pic.offset.0 as f32, pic.offset.1 as f32);
                     margin.0 = margin.0.max(x.abs()).max((x + pic.size.0 as f32).abs());
                     margin.1 = margin.1.max(y.abs()).max((y + pic.size.1 as f32).abs());
                 }
-                if pic.blocked && cuts.is_none() {
-                    let x = i % width as usize;
-                    let y = i / width as usize;
-                    let (east, south) = pic.footprint;
-                    for dy in 0..(south as usize).min(y + 1) {
-                        for dx in 0..(east as usize).min(width as usize - x) {
-                            blocked[i - dy * width as usize + dx] = true;
-                        }
-                    }
-                }
             }
+            let walkable = flag & 0xff00 == 0xc000 && (cuts.is_some() || match object_passage {
+                2 => true,
+                1 => ground != 0 && ground_passage == 1,
+                _ => false,
+            });
             cells.push(Cell { ground, object, exit, walkable });
-        }
-        for (cell, obstacle) in cells.iter_mut().zip(blocked) {
-            if obstacle && !cell.exit { cell.walkable = false; }
         }
         Map { id, width: width as i32, height: height as i32, cells, pictures, margin }
 }
@@ -224,6 +217,7 @@ fn picture(tiles: &TileIndex, cuts: Option<&[u8]>, id: u16, object: bool) -> Opt
         pic.size = (rect[2] as u32, rect[3] as u32);
         pic.offset = (-(word(record, 14) as i16 as i32), -(word(record, 16) as i16 as i32));
         pic.ground = !object;
+        pic.footprint = (1, 1);
         return Some(pic);
     }
     let extended = if object { id == 25290 || id >= 30000 } else { id >= 20000 };

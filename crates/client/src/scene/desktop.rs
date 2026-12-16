@@ -28,6 +28,7 @@ pub(super) struct Desktop {
     order: Vec<Panel>,
     prefs: Preferences,
     settings: bool,
+    pub(super) logout: bool,
     pub(super) quit: bool,
     frame: WindowFrame,
     note: String,
@@ -112,7 +113,7 @@ impl Desktop {
     }
 
     fn settings_rect(&self) -> Rect {
-        self.frame.place(Rect::new((screen_width()-406.0)*0.5,(screen_height()-208.0)*0.5,406.0,208.0))
+        self.frame.place(Rect::new((screen_width()-406.0)*0.5,(screen_height()-250.0)*0.5,406.0,250.0))
     }
 
     fn option(p: Rect,i: usize) -> Rect {
@@ -141,6 +142,9 @@ impl Desktop {
             self.prefs.warm ^= true;
             self.save();
         } else if clicked(input,Self::option(p,1)) {
+            self.close_all();
+            self.logout = true;
+        } else if clicked(input,Self::option(p,2)) {
             self.close_all();
             self.quit = true;
         }
@@ -246,9 +250,10 @@ impl Desktop {
             let p = self.settings_rect();
             self.frame.draw(&ui,p,1.0,"系统设置",0.0);
             ui.checkbox(Self::option(p,0),"暖色主题",self.prefs.warm);
-            ui.button(Self::option(p,1),"退出游戏",false);
-            ui.label(&self.note,p.x+20.0,p.y+162.0,17,GOLD);
-            ui.label("Ctrl+F12 复位    Shift+F12 全部关闭",p.x+20.0,p.y+188.0,16,LIGHTGRAY);
+            ui.button(Self::option(p,1),"登出游戏",false);
+            ui.button(Self::option(p,2),"退出游戏",false);
+            ui.label(&self.note,p.x+20.0,p.y+204.0,17,GOLD);
+            ui.label("Ctrl+F12 复位    Shift+F12 全部关闭",p.x+20.0,p.y+230.0,16,LIGHTGRAY);
         } else if !self.bag.dragging() && !is_mouse_button_down(MouseButton::Left) {
             match hit {
                 Some(Panel::Bag) => self.bag.tooltip(&ui),
