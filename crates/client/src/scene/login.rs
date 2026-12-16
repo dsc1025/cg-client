@@ -1,5 +1,6 @@
 mod accounts;
 mod creation;
+mod registration;
 mod roles;
 
 use macroquad::{prelude::*, miniquad::window};
@@ -20,6 +21,7 @@ struct LoginLayout {
     fields: [Rect; 2],
     remember: Rect,
     submit: Rect,
+    register: Rect,
     back: Rect,
 }
 
@@ -27,12 +29,19 @@ impl LoginLayout {
     fn new() -> Self {
         let w = (screen_width()-132.0).clamp(184.0,330.0);
         let x = ((screen_width()-w)*0.5).round();
-        let y = (screen_height()*0.5-100.0).round().min(screen_height()-308.0).max(100.0);
+        let y = (screen_height()*0.5-126.0).round().min(screen_height()-360.0).max(100.0);
         let fields = std::array::from_fn(|i| Rect::new(x,y+i as f32*62.0,w,42.0));
         let remember = Rect::new(x,y+112.0,112.0,30.0);
         let submit = Rect::new(x,y+154.0,w,42.0);
-        let back = Rect::new(x,y+258.0,w,42.0);
-        Self { fields, remember, submit, back }
+        let register = Rect::new(x,y+206.0,w,42.0);
+        let back = Rect::new(x,y+310.0,w,42.0);
+        Self { fields, remember, submit, register, back }
+    }
+
+    fn registration_fields(&self) -> [Rect;3] {
+        let first = self.fields[0];
+        let x = first.x.max(92.0);
+        std::array::from_fn(|i| Rect::new(x,first.y+62.0*i as f32,first.w+first.x-x,first.h))
     }
 }
 
@@ -55,6 +64,7 @@ pub struct Login {
     connection: Option<Connection>,
     roles: Vec<Role>,
     creation: creation::Creation,
+    registration: registration::Registration,
     selected: usize,
     reconnect: bool,
     resume_role: Option<i32>,
@@ -78,6 +88,7 @@ impl Login {
             saved_account: None, remember: false, save_warning: String::new(),
             connection: None, message: String::new(), roles: Vec::new(), selected: 0,
             creation: Default::default(),
+            registration: Default::default(),
             reconnect: false, resume_role: None,
             deadline: 0.0, ping: 0.0, pong: 0.0, player: None, world: None,
             map_revision: 0,
@@ -106,6 +117,7 @@ impl Login {
                 login.message = "无法读取上次登录账号".into();
             }
         }
+        login.registration.query(&login.server);
         login
     }
 
@@ -139,6 +151,7 @@ impl Login {
 
     pub(super) fn screen(&self) -> super::Screen {
         use super::Screen;
+        if self.registration.open() { return Screen::Scene("Register"); }
         if self.creation.naming { return Screen::Scene("CreatePoints"); }
         if self.creation.active() { return Screen::Scene("Create"); }
         if self.battle.active && self.world.is_some() { return Screen::Battle; }
@@ -162,7 +175,7 @@ impl Login {
 
     pub fn modal(&self) -> bool {
         matches!(self.state, State::ConfirmDelete(_) | State::Deleting(_) | State::RefreshDeleted(_))
-            || self.creation.active() || self.messages.modal() || self.desktop.modal() || self.battle.active
+            || self.registration.open() || self.creation.active() || self.messages.modal() || self.desktop.modal() || self.battle.active
     }
 
     fn wait(&mut self, state: State, message: &str) {
@@ -368,6 +381,30 @@ impl Login {
         let key = |k| input.keys_pressed.contains(&k);
         if self.editing() {
             let layout = LoginLayout::new();
+            let action = self.registration.poll(&self.server);
+            let action = if self.registration.open() { self.registration.update(&self.server,input) } else { action };
+            match action {
+                registration::Action::Created(name) => {
+                    self.fields = [Edit::filled(name),Edit::default()];
+                    self.remember = false;
+                    self.reconnect = false;
+                    self.resume_role = None;
+                    self.focus_field(1);
+                    self.message = "账号创建成功，请输入密码登录".into();
+                    return Ok(());
+                }
+                registration::Action::Back => {
+                    self.focus_field(self.focus);
+                    self.message.clear();
+                    return Ok(());
+                }
+                registration::Action::None if self.registration.open() => return Ok(()),
+                registration::Action::None => {}
+            }
+            if clicked(input,layout.register) && self.registration.available() {
+                self.registration.enter();
+                return Ok(());
+            }
             if cfg!(windows) && clicked(input,layout.remember) {
                 if self.remember && self.saved_account.as_ref() == Some(&self.fields[0].value) {
                     if accounts::password::set(&self.server,&self.fields[0].value,None).is_err() {
@@ -410,6 +447,7 @@ impl Login {
                 }
                 if !self.validate(1) { return Ok(()); }
                 let conn = Connection::connect(self.server.clone(), &self.fields[0].value, &self.fields[1].value)?;
+                self.registration = Default::default();
                 self.connection = Some(conn);
                 if !self.remember { self.fields[1] = Edit::default(); }
                 window::set_ime_enabled(false);
@@ -574,6 +612,7 @@ impl Login {
             self.battle = Battle::default();
             self.player = None;
             self.state = State::Form;
+            self.registration.query(&self.server);
             self.creation = Default::default();
             self.message = if saving {
                 format!("{message}。保存未确认，请重新登录核实")
@@ -611,6 +650,10 @@ impl Login {
             return;
         }
         clear_background(Color::from_rgba(17, 24, 34, 255));
+        if self.registration.open() {
+            self.registration.draw(ui,&self.server_name);
+            return;
+        }
         if self.login_screen() {
             let layout = LoginLayout::new();
             let first = layout.fields[0];
@@ -629,15 +672,17 @@ impl Login {
                 ui.label("记住密码",r.x+24.0,r.y+21.0,18,if pending { GRAY } else { LIGHTGRAY });
             }
             if pending {
-                ui.center(&self.message,first.y+220.0,18,SKYBLUE);
-                ui.progress(Rect::new(first.x,first.y+232.0,first.w,4.0),
+                ui.center(&self.message,first.y+272.0,18,SKYBLUE);
+                ui.progress(Rect::new(first.x,first.y+284.0,first.w,4.0),
                     (1.0-(self.deadline-get_time())/20.0) as f32,SKYBLUE);
             } else {
-                for (i,line) in ui.wrap(&self.message,first.w+60.0,17).iter().take(3).enumerate() {
-                    ui.center(line,first.y+213.0+i as f32*19.0,17,GOLD);
+                let status = if self.message.is_empty() { self.registration.status() } else { self.message.clone() };
+                for (i,line) in ui.wrap(&status,first.w+60.0,16).iter().take(3).enumerate() {
+                    ui.center(line,first.y+266.0+i as f32*18.0,16,if self.message.is_empty() { SKYBLUE } else { GOLD });
                 }
             }
             draw_action(ui,layout.submit,if self.reconnect { "重新登录  Enter" } else { "登录  Enter" },true,21,pending);
+            draw_action(ui,layout.register,"创建账号",false,21,pending || !self.registration.available());
             ui.button_sized(layout.back,"返回选服  F2",false,21);
             return;
         }

@@ -81,6 +81,9 @@ fn opcode(data: &mut [u8], account: &[u8], password: &[u8], decode: bool) {
     }
 }
 
+const INITIAL_ACCOUNT: &[u8] = b"uCYPWdjs";
+const INITIAL_PASSWORD: &[u8] = b"MsItMVhgbWP";
+
 struct Wire {
     account: Vec<u8>,
     password: Vec<u8>,
@@ -90,7 +93,7 @@ struct Wire {
 
 impl Wire {
     fn send(&mut self, stream: &mut TcpStream, mut data: Vec<u8>, auth: bool) -> Result<(), String> {
-        if auth { opcode(&mut data, b"uCYPWdjs", b"MsItMVhgbWP", false); }
+        if auth { opcode(&mut data, INITIAL_ACCOUNT, INITIAL_PASSWORD, false); }
         else { opcode(&mut data, &self.account, &self.password, false); }
         data.extend_from_slice(b" \n");
         data.insert(0, 0);
@@ -141,14 +144,27 @@ impl Connection {
             }
             Ok(value.as_bytes().to_vec())
         }
+        let account = field(user, Self::LOGIN_LIMITS[0], "账号")?;
+        let password = field(pass, Self::LOGIN_LIMITS[1], "密码")?;
+        let escape = |s: &str| s.replace('\\', "\\\\");
+        let auth = format!("JFVf {} {} {} 1.0-3.7", escape(user), escape(pass), escape(user));
+        Self::start(server, account, password, auth)
+    }
+
+    pub fn registration(server: &str, credentials: Option<(&str,&str)>) -> Result<Self,String> {
+        let request = match credentials {
+            None => "RegisterInfo".to_owned(),
+            Some((account,password)) => format!("RegisterAccount {account} {}",password.replace('\\',"\\\\")),
+        };
+        Self::start(server.to_owned(),INITIAL_ACCOUNT.to_vec(),INITIAL_PASSWORD.to_vec(),request)
+    }
+
+    fn start(server: String, account: Vec<u8>, password: Vec<u8>, auth: String) -> Result<Self,String> {
         let mut wire = Wire {
-            account: field(user, Self::LOGIN_LIMITS[0], "账号")?,
-            password: field(pass, Self::LOGIN_LIMITS[1], "密码")?,
+            account, password,
             tx: [0xba,0x42,0x5d,0x13,0x98,0xbf,0x47,0x39,0x85,0x04,0x1a,0x0f,0x5e,0x4c,0x9f,0x25],
             rx: [0xa7,0x8b,0x76,0x1b,0xf9,0x7e,0x95,0x25,0xb8,0xbf,0xb1,0x0f,0x46,0xea,0x39,0x30],
         };
-        let escape = |s: &str| s.replace('\\', "\\\\");
-        let auth = format!("JFVf {} {} {} 1.0-3.7", escape(user), escape(pass), escape(user));
         let (outgoing, commands) = mpsc::sync_channel::<Vec<u8>>(64);
         let (events, incoming) = mpsc::sync_channel(256);
         std::thread::Builder::new().name("cg-network".into()).spawn(move || {
