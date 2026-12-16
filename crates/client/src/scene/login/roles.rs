@@ -114,7 +114,7 @@ impl Layout {
             let x = slot.x+slot.w*0.5;
             let y = slot.y;
             let active = index == Some(selected);
-            let available = !pending && roles.len() < 2 && roles.iter().all(|role| role.place != place);
+            let available = roles.len() < 2 && roles.iter().all(|role| role.place != place);
             let hover = !pending && (index.is_some() || available) && slot.contains(mouse_position().into());
             let tint = if active { GOLD } else if hover { SKYBLUE } else { GRAY };
             if active || hover {
@@ -131,7 +131,7 @@ impl Layout {
             };
             let Some(i) = index else {
                 if !available { center("空位",98.0,20,GRAY); }
-                else { center("创建角色",98.0,20,SKYBLUE); }
+                else { center("创建角色",98.0,20,if pending { GRAY } else { SKYBLUE }); }
                 continue
             };
             let role = &roles[i];
@@ -148,10 +148,8 @@ impl Layout {
             let [earth,water,fire,wind] = &role.elements;
             ui.center(&format!("体力 {v}   力量 {s}   强度 {t}   速度 {q}   魔法 {m}"),top+216.0,size,WHITE);
             ui.center(&format!("地 {earth}    水 {water}    火 {fire}    风 {wind}"),top+244.0,size,SKYBLUE);
-            if !pending {
-                ui.button_sized(self.delete,"删除角色",false,17);
-                ui.button_sized(self.enter,if self.enter.w < 135.0 { "进入世界" } else { "进入世界  Enter" },true,17);
-            }
+            super::draw_action(ui,self.delete,"删除角色",false,17,pending);
+            super::draw_action(ui,self.enter,if self.enter.w < 135.0 { "进入世界" } else { "进入世界  Enter" },true,17,pending);
         }
         ui.center(message,top+278.0,17,GOLD);
         ui.button_sized(self.back,if self.back.w < 120.0 { "返回选服" } else { "返回选服  F2" },false,17);

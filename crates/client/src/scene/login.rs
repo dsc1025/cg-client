@@ -9,6 +9,13 @@ use super::{assets::Effects, desktop::Desktop, messages::Messages, world::{Battl
 
 use roles::Role;
 
+fn draw_action(ui: &Ui, rect: Rect, label: &str, active: bool, size: u16, pending: bool) {
+    if !pending { return ui.button_sized(rect,label,active,size); }
+    draw_rectangle(rect.x,rect.y,rect.w,rect.h,DARKGRAY);
+    ui.label(label,rect.x+(rect.w-ui.width(label,size))*0.5,
+        rect.y+rect.h*0.5+size as f32/3.0,size,LIGHTGRAY);
+}
+
 struct LoginLayout {
     fields: [Rect; 2],
     remember: Rect,
@@ -614,26 +621,24 @@ impl Login {
                 self.fields[i].draw(ui,r,self.editing() && self.focus == i,i == 1);
             }
             let pending = !self.editing();
+            if cfg!(windows) {
+                let r = layout.remember;
+                let tint = if pending { GRAY } else { SKYBLUE };
+                draw_rectangle_lines(r.x,r.y+7.0,16.0,16.0,2.0,tint);
+                if self.remember { draw_rectangle(r.x+3.0,r.y+10.0,10.0,10.0,tint); }
+                ui.label("记住密码",r.x+24.0,r.y+21.0,18,if pending { GRAY } else { LIGHTGRAY });
+            }
             if pending {
-                ui.center(&self.message,first.y+128.0,18,SKYBLUE);
-                ui.progress(Rect::new(first.x,first.y+140.0,first.w,4.0),
+                ui.center(&self.message,first.y+220.0,18,SKYBLUE);
+                ui.progress(Rect::new(first.x,first.y+232.0,first.w,4.0),
                     (1.0-(self.deadline-get_time())/20.0) as f32,SKYBLUE);
-                draw_rectangle(layout.submit.x,layout.submit.y,layout.submit.w,layout.submit.h,DARKGRAY);
-                let label = if self.state == State::Auth { "认证中" } else { "读取角色中" };
-                ui.label(label,layout.submit.x+(layout.submit.w-ui.width(label,18))*0.5,layout.submit.y+27.0,18,LIGHTGRAY);
             } else {
-                if cfg!(windows) {
-                    let r = layout.remember;
-                    draw_rectangle_lines(r.x,r.y+7.0,16.0,16.0,2.0,SKYBLUE);
-                    if self.remember { draw_rectangle(r.x+3.0,r.y+10.0,10.0,10.0,SKYBLUE); }
-                    ui.label("记住密码",r.x+24.0,r.y+21.0,18,LIGHTGRAY);
-                }
                 for (i,line) in ui.wrap(&self.message,first.w+60.0,17).iter().take(3).enumerate() {
                     ui.center(line,first.y+213.0+i as f32*19.0,17,GOLD);
                 }
-                ui.button_sized(layout.submit,if self.reconnect { "重新登录  Enter" } else { "登录  Enter" },true,21);
             }
-            ui.button_sized(layout.back,if pending { "取消  F2" } else { "返回选服  F2" },false,21);
+            draw_action(ui,layout.submit,if self.reconnect { "重新登录  Enter" } else { "登录  Enter" },true,21,pending);
+            ui.button_sized(layout.back,"返回选服  F2",false,21);
             return;
         }
         let notice = if self.message.is_empty() { &self.save_warning } else { &self.message };
