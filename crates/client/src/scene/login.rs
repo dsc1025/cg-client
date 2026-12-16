@@ -359,7 +359,8 @@ impl Login {
                 self.desktop.close_all();
                 self.battle = Battle::default();
                 self.messages.change_map();
-                let next = Online::new(rest, self.player.ok_or("缺少玩家编号")?, image, resources, audio, connection)?;
+                let mut next = Online::new(rest, self.player.ok_or("缺少玩家编号")?, image, resources, audio, connection)?;
+                if let Some(world) = &self.world { next.show_names = world.show_names; }
                 if self.world.is_none() {
                     for role in &mut self.roles { role.release_preview(); }
                 }
@@ -646,7 +647,8 @@ impl Login {
             }
             let themed = self.desktop.themed(ui);
             let ui = &themed;
-            world.draw(ui, resources, &self.messages);
+            let name = self.roles.get(self.selected).map_or("", |role| role.name.as_str());
+            world.draw(ui, resources, &self.messages, name);
             if !self.messages.modal() && self.state == State::Playing {
                 self.desktop.draw(ui);
             }

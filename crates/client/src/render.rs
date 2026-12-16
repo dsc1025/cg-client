@@ -37,8 +37,8 @@ impl Renderer {
 
         if self.show_stats {
             let size = format!("{:.0} x {:.0}", screen_width(), screen_height());
-            draw_text(&self.stats, 16.0, 28.0, 22.0, WHITE);
-            draw_text(&size, 16.0, 52.0, 22.0, LIGHTGRAY);
+            crate::ui::aligned_text(&self.stats, 16.0, 28.0, 22.0, WHITE);
+            crate::ui::aligned_text(&size, 16.0, 52.0, 22.0, LIGHTGRAY);
             draw_input(input);
         }
     }
@@ -55,15 +55,15 @@ fn draw_input(input: &FrameInput) {
     let (dx, dy) = input.movement;
     let (wx, wy) = input.wheel;
     let mouse = format!("Mouse: {x:.0}, {y:.0}   Move: {dx:.0}, {dy:.0}   Wheel: {wx}, {wy}");
-    draw_text(&keys, 16.0, 76.0, 22.0, LIGHTGRAY);
-    draw_text(&mouse, 16.0, 100.0, 22.0, LIGHTGRAY);
+    crate::ui::aligned_text(&keys, 16.0, 76.0, 22.0, LIGHTGRAY);
+    crate::ui::aligned_text(&mouse, 16.0, 100.0, 22.0, LIGHTGRAY);
 
     for (label, x, button) in [
         ("Left", 16.0, &input.left),
         ("Middle", 88.0, &input.middle),
         ("Right", 176.0, &input.right),
     ] {
-        draw_text(label, x, 124.0, 22.0, button_color(button));
+        crate::ui::aligned_text(label, x, 124.0, 22.0, button_color(button));
     }
 }
 

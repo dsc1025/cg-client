@@ -122,7 +122,7 @@ impl SceneManager {
     pub fn draw(&mut self) {
         self.transition.draw(|| self.current.draw(&self.resources, &self.audio, &self.ui, &self.servers));
         if self.audio.config.muted {
-            draw_text("Muted [M]", screen_width() - 112.0, 28.0, 22.0, GOLD);
+            crate::ui::aligned_text("Muted [M]", screen_width() - 112.0, 28.0, 22.0, GOLD);
         }
     }
 
@@ -306,5 +306,5 @@ impl Scene {
 
 fn centered_text(text: &str, y: f32, size: u16, color: Color) {
     let width = measure_text(text, None, size, 1.0).width;
-    draw_text(text, (screen_width() - width) * 0.5, y, size as f32, color);
+    crate::ui::aligned_text(text, (screen_width() - width) * 0.5, y, size as f32, color);
 }

@@ -130,7 +130,7 @@ impl Grid {
                     let label = format!("{x},{y}");
                     let width = measure_text(&label, None, size, 1.0).width;
                     let ink = if tile == hover || self.selected == Some(tile) { BLACK } else { WHITE };
-                    draw_text(&label, c.x - width * 0.5, c.y + size as f32 * 0.3, size as f32, ink);
+                    crate::ui::aligned_text(&label, c.x - width * 0.5, c.y + size as f32 * 0.3, size as f32, ink);
                 }
             }
         }

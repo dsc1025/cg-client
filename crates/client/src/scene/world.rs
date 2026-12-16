@@ -19,6 +19,7 @@ struct Actor {
     pack: usize,
     clip: usize,
     player: Playback,
+    name_height: Option<f32>,
 }
 
 pub(super) struct RolePreview {
@@ -58,7 +59,7 @@ impl Actor {
     fn load(resources: &Resources) -> Option<Self> {
         let archive = resources.animations.first()?;
         let animation = archive.load(archive.find(100000)?).map_err(|err| log::warn!("Actor: {err}")).ok()?;
-        Some(Self { animation, pack: archive.pack, clip: 0, player: Playback::default() })
+        Some(Self { animation, pack: archive.pack, clip: 0, player: Playback::default(), name_height: None })
     }
 
     fn select(&mut self, walker: &Walker) {
@@ -261,7 +262,11 @@ impl Level {
     }
 
     fn outline(&self, tile: Tile, color: Color) {
-        let p = self.camera.project(tile.center(), self.aligned_view());
+        self.outline_at(tile.center(), color);
+    }
+
+    fn outline_at(&self, position: WorldPoint, color: Color) {
+        let p = self.camera.project(position, self.aligned_view());
         let w = TILE_WIDTH * self.camera.zoom() * 0.5;
         let h = TILE_HEIGHT * self.camera.zoom() * 0.5;
         for dx in [-w, w] {

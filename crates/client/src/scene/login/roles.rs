@@ -5,7 +5,7 @@ use crate::scene::world::RolePreview;
 
 pub(super) struct Role {
     pub place: usize,
-    name: String,
+    pub(super) name: String,
     job: String,
     abilities: [String;5],
     elements: [String;4],

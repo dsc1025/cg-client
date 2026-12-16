@@ -2,6 +2,16 @@ use macroquad::prelude::*;
 use macroquad::miniquad::window;
 use crate::input::FrameInput;
 
+fn text_origin(x: f32, y: f32) -> Vec2 {
+    let scale = window::dpi_scale();
+    (vec2(x, y) * scale).round() / scale
+}
+
+pub fn aligned_text(text: &str, x: f32, y: f32, size: f32, color: Color) {
+    let p = text_origin(x, y);
+    draw_text(text, p.x, p.y, size, color);
+}
+
 pub fn scroll_to(input: &FrameInput, track: Rect, last: usize) -> Option<usize> {
     if !clicked(input,track) || last == 0 { return None; }
     let offset = ((input.position.1-track.y)/track.h).clamp(0.0,1.0);
@@ -164,19 +174,24 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(path: Option<&std::path::Path>) -> Self {
-        let font = path.into_iter().chain([
+        let mut font = path.into_iter().chain([
             std::path::Path::new("C:/Windows/Fonts/msyh.ttc"),
             std::path::Path::new("C:/Windows/Fonts/simhei.ttf"),
             std::path::Path::new("/System/Library/Fonts/PingFang.ttc"),
             std::path::Path::new("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
         ]).find_map(|p| load_ttf_font_from_bytes(&std::fs::read(p).ok()?).ok());
-        if let Some(font) = &font {
+        if let Some(font) = &mut font {
+            font.set_filter(macroquad::miniquad::FilterMode::Nearest);
             macroquad::text::set_default_font(font.clone());
         } else {
+            macroquad::text::get_default_font().set_filter(macroquad::miniquad::FilterMode::Nearest);
             log::warn!("No Chinese font found, configure font_file");
         }
-        let title_font = std::fs::read("C:/Windows/Fonts/georgiab.ttf").ok()
+        let mut title_font = std::fs::read("C:/Windows/Fonts/georgiab.ttf").ok()
             .and_then(|bytes| load_ttf_font_from_bytes(&bytes).ok());
+        if let Some(title) = &mut title_font {
+            title.set_filter(macroquad::miniquad::FilterMode::Nearest);
+        }
         measure_text("CROSSGATE", title_font.as_ref().or(font.as_ref()), 52, 1.0);
         for (size, text) in [
             (16, "F4 Grid F7 Resources F8 Animations F9 Offline map F10 Audio"),
@@ -193,7 +208,8 @@ impl Ui {
     pub fn title(&self, text: &str, y: f32, size: u16, color: Color) {
         let font = self.title_font.as_ref().or(self.font.as_ref());
         let width = measure_text(text, font, size, 1.0).width;
-        draw_text_ex(text, (screen_width() - width) * 0.5, y, TextParams {
+        let p = text_origin((screen_width() - width) * 0.5, y);
+        draw_text_ex(text, p.x, p.y, TextParams {
             font, font_size: size, color, ..Default::default()
         });
     }
@@ -203,9 +219,16 @@ impl Ui {
     }
 
     pub fn label(&self, text: &str, x: f32, y: f32, size: u16, color: Color) {
-        draw_text_ex(text, x, y, TextParams {
+        let p = text_origin(x, y);
+        draw_text_ex(text, p.x, p.y, TextParams {
             font: self.font.as_ref(), font_size: size, color, ..Default::default()
         });
+    }
+
+    pub fn name_label(&self, text: &str, x: f32, y: f32, color: Color) {
+        let offset = 1.0 / window::dpi_scale();
+        self.label(text, x+offset, y+offset, 16, Color::from_rgba(0, 0, 0, 200));
+        self.label(text, x, y, 16, color);
     }
 
     pub fn spans(&self, x: f32, y: f32, size: u16, parts: &[(&str,Color)]) {

@@ -1,7 +1,7 @@
 use super::*;
 use super::super::messages::Messages;
 use crate::{audio::Audio, network::{Connection, integer, number}, render::sprite::Sprite, ui::Ui};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const WALK_INTERVAL: f64 = 0.250;
 const REMOTE_WALK_BUFFER: f32 = 0.075;
@@ -12,6 +12,7 @@ enum Kind { Player, Npc, Pet, Item, Gold }
 struct Entity {
     kind: Kind,
     name: String,
+    level: u16,
     actor: Option<Actor>,
     picture: Option<Picture>,
     walker: Walker,
@@ -35,12 +36,15 @@ impl Entity {
         }
     }
 
-    fn label(&self) -> &str {
-        if !self.name.is_empty() { return &self.name; }
+    fn category(&self) -> &'static str {
         match self.kind {
             Kind::Player => "玩家", Kind::Npc => "NPC", Kind::Pet => "宠物",
             Kind::Item => "物品", Kind::Gold => "金币",
         }
+    }
+
+    fn label(&self) -> &str {
+        if self.name.is_empty() { self.category() } else { &self.name }
     }
 }
 
@@ -50,7 +54,8 @@ pub struct Online {
     sequence: i32,
     player: i32,
     actor: Option<Actor>,
-    entities: HashMap<i32, Entity>,
+    entities: BTreeMap<i32, Entity>,
+    pub(in crate::scene) show_names: bool,
     hovered: Option<i32>,
     selected: Option<i32>,
     sent: Option<Tile>,
@@ -67,8 +72,17 @@ pub(super) fn actor(resources: &Resources, image: u32) -> Option<Actor> {
     if image == 0 { return None; }
     resources.animations.iter().find_map(|archive| {
         let animation = archive.load(archive.find(image)?).ok()?;
-        Some(Actor { animation, pack: archive.pack, clip: 0, player: Playback::default() })
+        Some(Actor { animation, pack: archive.pack, clip: 0, player: Playback::default(), name_height: None })
     })
+}
+
+fn cache_name_height(actor: &mut Actor, textures: &Textures, walker: &Walker) {
+    if actor.name_height.is_some() { return; }
+    let clip = &actor.animation.clips[actor.clip];
+    if let Some(sprite) = textures.actor(actor.pack, clip, actor.player.index, walker.position()) {
+        let height = sprite.anchor.y * sprite.size.y;
+        if height > 0.0 { actor.name_height = Some(height); }
+    }
 }
 
 fn numbers<const N: usize>(text: &str) -> Result<[i32; N], String> {
@@ -105,7 +119,7 @@ impl Online {
         };
         let world = Self {
             level, group, sequence, player, actor: actor(resources, image),
-            entities: HashMap::new(), hovered: None, selected: None,
+            entities: BTreeMap::new(), show_names: true, hovered: None, selected: None,
             sent: None, next_step_at: 0.0, pending: Default::default(), requested: pos, name: String::new(),
             message: "正在加载地块".into(), ready: false, deadline: get_time() + 20.0,
         };
@@ -188,7 +202,8 @@ impl Online {
                         (*object, *x, *y, "0", "0", format!("金币 ×{gold}"))
                     }
                     [_, object, x, y, direction, graphic, _, _, name, ..] =>
-                        (*object, *x, *y, *direction, *graphic, name.to_string()),
+                        (*object, *x, *y, *direction, *graphic,
+                            name.replace("\\c", ",").replace("\\z", "|").replace("\\n", " ").replace("\\y", "\\")),
                     _ => continue,
                 };
                 let (Some(id), Ok(x), Ok(y), Ok(dir), Ok(image)) = (integer(object), sx.parse(),
@@ -214,9 +229,11 @@ impl Online {
                     _ if fields[0] == "1" && fields[6] == "0" => Kind::Npc,
                     _ => Kind::Player,
                 };
+                let level = if fields.len() >= 9 { fields[6].parse().unwrap_or(0) } else { 0 };
                 if let Some(entity) = self.entities.get_mut(&id) {
                     if entity.kind == kind && entity.actor.as_ref().is_some_and(|a| a.animation.id == image) {
                         entity.name = name;
+                        entity.level = level;
                         entity.facing = dir % 8;
                         if entity.walker.destination().unwrap_or(entity.walker.tile) != tile {
                             entity.walker = Walker::new(tile);
@@ -235,7 +252,7 @@ impl Online {
                 if image != 0 && animation.is_none() && picture.is_none() {
                     log::warn!("Missing world graphic: object={id} image={image} fields={}", fields.len());
                 }
-                self.entities.insert(id, Entity { kind, name, walker, actor: animation, picture,
+                self.entities.insert(id, Entity { kind, name, level, walker, actor: animation, picture,
                     facing: dir % 8, speed: 100, start_delay: 0.0, walk_hold: 0.0 });
             },
             "uSB" => for id in rest.split(',').filter_map(integer) {
@@ -314,6 +331,7 @@ impl Online {
         if consumed {
             self.hovered = None;
         } else {
+            if input.keys_pressed.contains(&KeyCode::F11) { self.show_names = !self.show_names; }
             let ground = self.pointer(input, connection)?;
             if self.ready { self.level.control(input, dt, &mut self.message, ground); }
         }
@@ -347,6 +365,9 @@ impl Online {
             self.requested = tile;
         }
         self.level.prepare(resources, self.actor.as_ref());
+        if let (Some(actor), Some(walker)) = (&mut self.actor, &self.level.walker) {
+            cache_name_height(actor, &self.level.textures, walker);
+        }
         for entity in self.entities.values_mut() {
             if entity.walker.destination().is_some() {
                 let elapsed = dt - entity.start_delay;
@@ -367,6 +388,7 @@ impl Online {
                 let clip = &actor.animation.clips[actor.clip];
                 actor.player.advance(clip, dt.min(0.1), true, |_| {});
                 self.level.textures.prepare((actor.pack, clip.frames[actor.player.index].row as u64), resources);
+                cache_name_height(actor, &self.level.textures, &entity.walker);
             } else if let Some(pic) = entity.picture {
                 self.level.textures.prepare(pic.key, resources);
             }
@@ -374,24 +396,26 @@ impl Online {
         Ok(())
     }
 
-    fn pick(&self, mouse: ScreenPoint) -> Option<i32> {
+    fn pick(&self, mouse: ScreenPoint, cycle: bool) -> Option<i32> {
         let world = self.level.camera.unproject(mouse, self.level.aligned_view());
-        let mut best = None;
-        let mut depth = f32::NEG_INFINITY;
+        let mut hits = Vec::new();
         for (&id, entity) in &self.entities {
             let pos = entity.walker.position();
-            if pos.y < depth { continue; }
-            let hit = if let Some((image, sprite)) = entity.sprite(&self.level.textures) {
+            let hit = if entity.kind == Kind::Gold {
+                let p = self.level.camera.project(pos, self.level.aligned_view());
+                vec2(mouse.x - p.x, mouse.y - p.y + 5.0).length_squared() <= 81.0
+            } else if let Some((image, sprite)) = entity.sprite(&self.level.textures) {
                 image.hit(&sprite, vec2(world.x - pos.x, world.y - pos.y))
             } else {
-                world.tile() == entity.walker.tile
+                world.tile() == pos.tile()
             };
-            if hit {
-                best = Some(id);
-                depth = pos.y;
-            }
+            if hit { hits.push((id, pos.y)); }
         }
-        best
+        hits.sort_by(|a,b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        if let Some(i) = hits.iter().position(|&(id,_)| Some(id) == self.selected) {
+            return Some(hits[(i + usize::from(cycle)) % hits.len()].0);
+        }
+        hits.first().map(|hit| hit.0)
     }
 
     fn pointer(&mut self, input: &FrameInput, connection: &Connection) -> Result<bool, String> {
@@ -400,7 +424,7 @@ impl Online {
             self.hovered = None;
             return Ok(false);
         }
-        self.hovered = self.pick(ScreenPoint { x, y });
+        self.hovered = self.pick(ScreenPoint { x, y }, input.left.pressed && !input.right.pressed);
         if !input.left.pressed && !input.right.pressed { return Ok(true); }
         self.selected = self.hovered;
         self.message.clear();
@@ -468,22 +492,66 @@ impl Online {
         }
     }
 
-    pub fn draw(&self, ui: &Ui, resources: &Resources, messages: &Messages) {
+    pub fn draw(&self, ui: &Ui, resources: &Resources, messages: &Messages, player_name: &str) {
         clear_background(Color::from_rgba(20, 26, 36, 255));
         self.level.draw(self.actor.as_ref(), false, resources, Some(self));
         let view = self.level.aligned_view();
+        let above = |p: ScreenPoint, height: f32| {
+            let y = p.y - height * self.level.camera.zoom() - 6.0;
+            if y < 18.0 { p.y + 18.0 } else { y }
+        };
+        if let Some(walker) = self.level.walker.as_ref().filter(|_| self.show_names) {
+            let p = self.level.camera.project(walker.position(), view);
+            let height = self.actor.as_ref().and_then(|a| a.name_height).unwrap_or(48.0);
+            let y = above(p, height);
+            if y <= screen_height()-42.0 {
+                ui.name_label(player_name, p.x-ui.width(player_name,16)*0.5, y, SKYBLUE);
+            }
+        }
+        let mut labels = Vec::new();
         for (&id, entity) in &self.entities {
             let p = self.level.camera.project(entity.walker.position(), view);
-            if p.y > screen_height()-58.0 { continue; }
             let selected = self.selected == Some(id);
             let hover = self.hovered == Some(id);
-            if selected { self.level.outline(entity.walker.tile, GOLD); }
-            let label = if hover || selected { entity.label() } else { &entity.name };
+            if selected { self.level.outline_at(entity.walker.position(), GOLD); }
+            if entity.kind == Kind::Gold {
+                draw_circle(p.x, p.y-5.0, 8.0, BROWN);
+                draw_circle(p.x, p.y-6.0, 6.5, GOLD);
+                draw_circle(p.x-2.0, p.y-8.0, 2.0, WHITE);
+            }
+            let character = matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc);
+            if !selected && !hover && (entity.name.is_empty() || (!self.show_names && character)) { continue; }
+            let y = if character {
+                let height = entity.actor.as_ref().and_then(|a| a.name_height).or_else(|| {
+                    let image = self.level.textures.get(entity.picture?.key)?;
+                    Some(-image.offset.y)
+                });
+                above(p, height.unwrap_or(48.0))
+            } else { p.y + 18.0 };
+            if y < 0.0 || y > screen_height()-42.0 { continue; }
+            labels.push((hover, selected, p.x, y, entity));
+        }
+        labels.sort_by_key(|&(hover,selected,..)| (hover,selected));
+        for (hover, selected, x, y, entity) in labels {
+            let detail;
+            let label = if (hover || selected) && entity.kind != Kind::Gold && !entity.name.is_empty() {
+                detail = if entity.level > 0 {
+                    format!("{}  Lv.{}  {}",entity.category(),entity.level,entity.name)
+                } else {
+                    format!("{}  {}",entity.category(),entity.name)
+                };
+                &detail
+            } else { entity.label() };
             let width = ui.width(label, 16);
             if selected || hover {
-                draw_rectangle(p.x-width*0.5-5.0, p.y+2.0, width+10.0, 21.0, Color::from_rgba(8, 16, 24, 210));
+                draw_rectangle(x-width*0.5-5.0, y-16.0, width+10.0, 21.0, Color::from_rgba(8, 16, 24, 210));
             }
-            ui.label(label, p.x-width*0.5, p.y+18.0, 16, if selected { GOLD } else if hover { SKYBLUE } else { WHITE });
+            let color = if selected { GOLD } else if hover { SKYBLUE } else { WHITE };
+            if matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc) {
+                ui.name_label(label, x-width*0.5, y, color);
+            } else {
+                ui.label(label, x-width*0.5, y, 16, color);
+            }
         }
         let width = ui.width(&self.name, 22) + 30.0;
         let panel = Color::from_rgba(10, 16, 24, 190);
