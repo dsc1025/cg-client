@@ -661,7 +661,7 @@ impl Online {
         if !messages.modal() {
             ui.center(&self.message, screen_height()-56.0, 18, GOLD);
             if let Some(walker) = self.level.walker.as_ref().filter(|_| self.ready) {
-                self.minimap.draw(ui, walker.tile, walker.destination());
+                self.minimap.draw(ui, walker);
             }
         }
         messages.draw(ui);

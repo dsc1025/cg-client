@@ -73,6 +73,10 @@ impl Walker {
         self.path.back().copied()
     }
 
+    pub fn remaining_path(&self) -> impl Iterator<Item = Tile> + '_ {
+        self.path.iter().copied()
+    }
+
     pub fn next_tile(&self) -> Option<Tile> {
         self.path.front().copied()
     }

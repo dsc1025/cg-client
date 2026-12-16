@@ -1,10 +1,10 @@
 use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
 use macroquad::prelude::*;
-use cg_core::{coords::Tile, resources::{Resources, map::{Map, Picture}}};
+use cg_core::{coords::Tile, movement::Walker, resources::{Resources, map::{Map, Picture}}};
 use crate::{input::FrameInput, render::texture::upload_rgba, ui::{Ui, WindowFrame, clicked}};
 
-const W: usize = 280;
-const H: usize = 210;
+const W: usize = 320;
+const H: usize = 240;
 const ROAD: [u8; 4] = [231, 218, 190, 255];
 const GREENERY: [u8; 4] = [126, 170, 98, 255];
 const WATER: [u8; 4] = [85, 160, 205, 255];
@@ -259,12 +259,13 @@ impl MiniMap {
         true
     }
 
-    pub fn draw(&self, ui: &Ui, pos: Tile, goal: Option<Tile>) {
+    pub fn draw(&self, ui: &Ui, walker: &Walker) {
         if !self.open {
             ui.button_sized(Self::button(),"地图   Ctrl+Q",false,16);
             return;
         }
         let p = self.bounds();
+        let pos = walker.tile;
         self.frame.draw(ui,p,1.0,"地图",0.0);
         let coords = format!("{} , {}",pos.x,pos.y);
         ui.label(&coords,p.x+p.w-56.0-ui.width(&coords,16),p.y+28.0,16,Color::from_rgba(211,220,226,255));
@@ -272,21 +273,41 @@ impl MiniMap {
         draw_texture(texture,p.x+8.0,p.y+44.0,WHITE);
         draw_rectangle_lines(p.x+7.0,p.y+43.0,W as f32+2.0,H as f32+2.0,2.0,Color::from_rgba(183,169,137,150));
         let center = self.center.unwrap_or(pos);
-        if let Some(tile) = goal {
+        let origin = vec2(p.x+8.0+W as f32*0.5,p.y+44.0+H as f32*0.5);
+        let project = |tile: Tile| {
             let (dx,dy) = (tile.x-center.x,tile.y-center.y);
-            let x = W as f32*0.5+(dx+dy) as f32*self.zoom as f32;
-            let y = H as f32*0.5+(dy-dx) as f32*self.zoom as f32*0.75;
-            if x >= 5.0 && x <= W as f32-5.0 && y >= 5.0 && y <= H as f32-5.0 {
-                draw_circle_lines(p.x+8.0+x,p.y+44.0+y,4.0,2.0,BLUE);
+            origin + vec2((dx+dy) as f32,(dy-dx) as f32*0.75)*self.zoom as f32
+        };
+        let inside = |point: Vec2, margin: f32| {
+            (point.x-origin.x).abs() <= W as f32*0.5-margin && (point.y-origin.y).abs() <= H as f32*0.5-margin
+        };
+        let at = project(pos);
+        let end = walker.destination().map(project);
+        if end.is_some() {
+            let orange = Color::from_rgba(255,125,24,255);
+            for (width,color) in [(3.5,Color::from_rgba(116,55,15,210)),(2.0,orange)] {
+                let mut from = at;
+                for tile in walker.remaining_path() {
+                    let to = project(tile);
+                    if inside(from,2.0) && inside(to,2.0) {
+                        draw_line(from.x,from.y,to.x,to.y,width,color);
+                        draw_circle(to.x,to.y,width*0.5,color);
+                    }
+                    from = to;
+                }
             }
         }
-        let (dx,dy) = (pos.x-center.x,pos.y-center.y);
-        let x = W as f32*0.5+(dx+dy) as f32*self.zoom as f32;
-        let y = H as f32*0.5+(dy-dx) as f32*self.zoom as f32*0.75;
-        if x < 5.0 || x > W as f32-5.0 || y < 5.0 || y > H as f32-5.0 { return; }
-        let at = vec2(p.x+8.0+x,p.y+44.0+y);
-        draw_circle(at.x,at.y,5.0,WHITE);
-        draw_circle(at.x,at.y,3.5,Color::from_rgba(222,45,51,255));
+        if inside(at,5.0) {
+            draw_circle(at.x,at.y,5.0,WHITE);
+            draw_circle(at.x,at.y,3.5,Color::from_rgba(222,45,51,255));
+        }
+        if let Some(end) = end.filter(|&point| inside(point,2.0)) {
+            let head = end + vec2(7.0,-15.0);
+            draw_line(end.x,end.y,head.x,head.y,3.0,Color::from_rgba(53,39,36,255));
+            draw_circle(head.x,head.y,7.0,WHITE);
+            draw_circle(head.x,head.y,5.6,Color::from_rgba(211,38,44,255));
+            draw_circle(head.x-1.8,head.y-2.0,1.6,Color::from_rgba(255,190,181,255));
+        }
     }
 }
 
