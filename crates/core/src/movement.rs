@@ -15,32 +15,32 @@ fn distance(a: Tile, b: Tile) -> u32 {
     10 * dx.max(dy) + 4 * dx.min(dy)
 }
 
-fn route(map: &Map, start: Tile, goal: Tile) -> Option<VecDeque<Tile>> {
-    if !map.walkable(goal) { return None; }
+fn route(map: &Map, start: Tile, goals: &[Tile], blocked: &[Tile]) -> Option<VecDeque<Tile>> {
+    if goals.is_empty() { return None; }
+    let estimate = |tile| goals.iter().map(|&goal| distance(tile, goal)).min().unwrap_or(0);
     let first = map.index(start)?;
-    let target = map.index(goal)?;
     let mut costs = vec![u32::MAX; map.cells.len()];
     let mut previous = vec![0; map.cells.len()];
     let mut open = BinaryHeap::new();
     costs[first] = 0;
-    open.push(Reverse((distance(start, goal), 0, first)));
+    open.push(Reverse((estimate(start), 0, first)));
     while let Some(Reverse((_, cost, index))) = open.pop() {
         if cost != costs[index] { continue; }
-        if index == target {
+        let here = map.tile(index);
+        if goals.contains(&here) {
             let mut path = VecDeque::new();
-            let mut i = target;
+            let mut i = index;
             while i != first {
                 path.push_front(map.tile(i));
                 i = previous[i];
             }
             return Some(path);
         }
-        let here = map.tile(index);
         for (dx, dy) in DIRECTIONS {
             let next = Tile { x: here.x + dx, y: here.y + dy };
             let Some(i) = map.index(next) else { continue };
             let cell = &map.cells[i];
-            if !cell.walkable || (cell.exit && i != target) { continue; }
+            if !cell.walkable || (cell.exit && !goals.contains(&next)) || blocked.contains(&next) { continue; }
             let diagonal = dx != 0 && dy != 0;
             if diagonal && (!map.walkable(Tile { x: next.x, y: here.y })
                 || !map.walkable(Tile { x: here.x, y: next.y })) {
@@ -50,7 +50,7 @@ fn route(map: &Map, start: Tile, goal: Tile) -> Option<VecDeque<Tile>> {
             if candidate < costs[i] {
                 costs[i] = candidate;
                 previous[i] = index;
-                open.push(Reverse((candidate + distance(next, goal), candidate, i)));
+                open.push(Reverse((candidate + estimate(next), candidate, i)));
             }
         }
     }
@@ -97,9 +97,13 @@ impl Walker {
     }
 
     pub fn go(&mut self, map: &Map, goal: Tile) -> bool {
+        map.walkable(goal) && self.go_to_any(map, &[goal], &[])
+    }
+
+    pub fn go_to_any(&mut self, map: &Map, goals: &[Tile], blocked: &[Tile]) -> bool {
         let start = if self.progress > 0.0 { self.path.front().copied().unwrap_or(self.tile) } else { self.tile };
         if self.progress > 0.0 && map.cell(start).is_some_and(|c| c.exit) { return false; }
-        let Some(mut path) = route(map, start, goal) else { return false };
+        let Some(mut path) = route(map, start, goals, blocked) else { return false };
         if self.progress > 0.0 {
             path.push_front(start);
         }

@@ -12,6 +12,7 @@ enum Kind { Player, Npc, Pet, Item, Gold }
 
 struct Entity {
     kind: Kind,
+    image: u32,
     name: String,
     level: u16,
     actor: Option<Actor>,
@@ -24,6 +25,12 @@ struct Entity {
 }
 
 impl Entity {
+    fn stone_front(&self, distance: i32) -> Option<Tile> {
+        if self.kind != Kind::Npc || self.image != 103010 { return None; }
+        let (dx, dy) = cg_core::movement::DIRECTIONS[self.facing as usize];
+        Some(Tile { x: self.walker.tile.x + dx * distance, y: self.walker.tile.y + dy * distance })
+    }
+
     fn pickup_tile(&self) -> Option<Tile> {
         matches!(self.kind, Kind::Item | Kind::Gold | Kind::Pet)
             .then(|| self.walker.destination().unwrap_or(self.walker.tile))
@@ -66,11 +73,14 @@ pub struct Online {
     pub(in crate::scene) show_names: bool,
     hovered: Option<i32>,
     selected: Option<i32>,
+    pending_npc: Option<i32>,
     sent: Option<Tile>,
     next_step_at: f64,
     next_turn_pickup_at: f64,
     pending: std::collections::VecDeque<Tile>,
     requested: Tile,
+    event_sequence: i32,
+    warp: Option<(i32, f64)>,
     name: String,
     message: String,
     ready: bool,
@@ -124,9 +134,10 @@ impl Online {
         };
         let world = Self {
             level, cache, minimap, group, sequence, player, actor: actor(resources, image),
-            entities: BTreeMap::new(), show_names: true, hovered: None, selected: None,
+            entities: BTreeMap::new(), show_names: true, hovered: None, selected: None, pending_npc: None,
             sent: None, next_step_at: 0.0, next_turn_pickup_at: 0.0,
             pending: Default::default(), requested: pos, name: String::new(),
+            event_sequence: 0, warp: None,
             message: "正在加载地块".into(), ready: false, deadline: get_time() + 20.0,
         };
         world.request(pos, true, connection)?;
@@ -207,7 +218,7 @@ impl Online {
         match op {
             "TeD" => self.name = rest.replace("\\z", "|").replace("\\c", ",").replace("\\y", "\\"),
             "aBS" => self.region(rest, resources)?,
-            "jmb" => {
+            "jmb" if self.warp.is_none() => {
                 let [group, floor, x, y, right, bottom, ground, object, flags] = numbers(rest)?;
                 let map = &self.level.map;
                 if group != self.group || floor != map.id as i32 || x < 0 || y < 0
@@ -218,6 +229,13 @@ impl Online {
                     self.request_rect(rect, connection)?;
                 }
             }
+            "EZ" => {
+                let [sequence, success] = numbers(rest)?;
+                if success == 0 && self.warp.is_some_and(|(id, _)| id == sequence) {
+                    self.warp = None;
+                    self.message = "传送失败，按 Enter 重试".into();
+                }
+            }
             "QBt" => {
                 let [x, y, direction] = numbers(rest)?;
                 let tile = Tile { x, y };
@@ -225,8 +243,13 @@ impl Online {
                     let mut walker = Walker::new(tile);
                     walker.direction = direction.rem_euclid(8) as u16;
                     self.level.walker = Some(walker);
+                    self.pending_npc = None;
                     self.sent = None;
                     self.pending.clear();
+                    if self.warp.take().is_some() {
+                        self.level.follow = true;
+                        self.message.clear();
+                    }
                     self.requested = tile;
                     self.request(tile, true, connection)?;
                 }
@@ -296,12 +319,13 @@ impl Online {
                 if image != 0 && animation.is_none() && picture.is_none() {
                     log::warn!("Missing world graphic: object={id} image={image} fields={}", fields.len());
                 }
-                self.entities.insert(id, Entity { kind, name, level, walker, actor: animation, picture,
+                self.entities.insert(id, Entity { kind, image, name, level, walker, actor: animation, picture,
                     facing: dir % 8, speed: 100, start_delay: 0.0, walk_hold: 0.0 });
             },
             "uSB" => for id in rest.split(',').filter_map(integer) {
                 self.entities.remove(&id);
                 if self.selected == Some(id) {
+                    self.cancel_approach();
                     self.selected = None;
                     self.message.clear();
                 }
@@ -319,6 +343,7 @@ impl Online {
                         self.pending.drain(..=i);
                     } else {
                         self.pending.clear();
+                        self.pending_npc = None;
                         self.sent = None;
                         let mut walker = Walker::new(tile);
                         walker.direction = dir % 8;
@@ -345,20 +370,28 @@ impl Online {
         Ok(())
     }
 
+    fn cancel_approach(&mut self) {
+        if self.pending_npc.take().is_some() {
+            if let Some(walker) = &mut self.level.walker { walker.stop(); }
+        }
+    }
+
     pub fn interrupt_walk(&mut self) {
+        self.pending_npc = None;
         if let Some(walker) = &mut self.level.walker { walker.stop(); }
         self.hovered = None;
         self.selected = None;
     }
 
-    pub fn ready(&self) -> bool { self.ready }
+    pub fn ready(&self) -> bool { self.ready && self.warp.is_none() }
 
     pub fn stationary_tile(&self) -> Option<Tile> {
         let walker = self.level.walker.as_ref()?;
-        (self.ready && walker.next_tile().is_none() && self.sent.is_none()).then_some(walker.tile)
+        (self.ready() && walker.next_tile().is_none() && self.sent.is_none()).then_some(walker.tile)
     }
 
     pub fn open_dialog(&mut self, rest: &str, messages: &mut Messages) {
+        self.pending_npc = None;
         messages.open(rest, |id| self.entities.get(&id).map_or("对话", Entity::label).to_owned());
         self.message.clear();
         self.hovered = None;
@@ -369,12 +402,17 @@ impl Online {
                   effects: &mut Effects, connection: &Connection, messages: &mut Messages,
                   panel_input: bool) -> Result<(), String> {
         if !self.ready && get_time() > self.deadline { return Err("地图加载超时".into()); }
+        if self.warp.is_some_and(|(_, deadline)| get_time() > deadline) {
+            self.warp = None;
+            self.message = "传送超时，按 Enter 重试".into();
+        }
         let player = self.level.walker.as_ref().ok_or("缺少玩家坐标")?;
         let exit = self.level.map.cell(player.tile).is_some_and(|cell| cell.exit);
         let mut goal = None;
         let consumed = panel_input || messages.update(input, player.tile, exit, connection)
             || self.minimap.input(input, &self.level.map, player.tile, &mut goal);
         if let Some(tile) = goal {
+            self.cancel_approach();
             let walker = self.level.walker.as_mut().ok_or("缺少玩家坐标")?;
             if walker.go(&self.level.map, tile) {
                 self.selected = None;
@@ -391,6 +429,9 @@ impl Online {
             let ground = self.pointer(input, connection)?;
             if self.ready { self.level.control(input, dt, &mut self.message, ground); }
         }
+        if self.sent.is_none() {
+            if let Some(id) = self.pending_npc { self.approach_npc(id, connection)?; }
+        }
         let walker = self.level.walker.as_mut().ok_or("缺少玩家坐标")?;
         if let Some(next) = walker.next_tile() {
             if self.sent != Some(next) && get_time() >= self.next_step_at {
@@ -406,21 +447,31 @@ impl Online {
                 self.pending.push_back(next);
             }
         }
-        let arrived = self.sent.is_some() && self.sent == walker.next_tile()
-            && walker.update_online(dt, WALK_INTERVAL as f32);
+        if self.sent.is_some() && self.sent == walker.next_tile() {
+            walker.update_online(dt, WALK_INTERVAL as f32);
+        }
         let tile = walker.tile;
         if self.ready { self.minimap.update(&self.level.map, tile, resources); }
-        if self.sent == Some(tile) { self.sent = None; }
+        let stepped = self.sent == Some(tile);
+        if stepped { self.sent = None; }
         if let Some(actor) = &mut self.actor { actor.update(walker, dt, effects); }
         if self.level.follow { self.level.camera.focus(walker.position()); }
-        if (arrived || (!consumed && walker.destination().is_none() && input.keys_pressed.contains(&KeyCode::Enter)))
+        if self.ready && self.warp.is_none() && self.group != 3
+            && (stepped || (!consumed && walker.destination().is_none() && input.keys_pressed.contains(&KeyCode::Enter)))
             && self.level.map.cell(tile).is_some_and(|cell| cell.exit) {
-            connection.send(packet("pg", &[10, 0, tile.x, tile.y, 8]))?;
-        }
-        if tile.x.abs_diff(self.requested.x).max(tile.y.abs_diff(self.requested.y)) >= 4 {
+            walker.stop();
+            self.pending_npc = None;
+            self.hovered = None;
+            self.selected = None;
+            self.event_sequence = self.event_sequence.wrapping_add(1);
+            connection.send(packet("pg", &[10, self.event_sequence, tile.x, tile.y, 8]))?;
+            self.warp = Some((self.event_sequence, get_time() + 5.0));
+            self.message = "正在传送".into();
+        } else if self.warp.is_none() && tile.x.abs_diff(self.requested.x).max(tile.y.abs_diff(self.requested.y)) >= 4 {
             self.request(tile, false, connection)?;
             self.requested = tile;
         }
+
         self.level.prepare(resources, self.actor.as_ref());
         if let (Some(actor), Some(walker)) = (&mut self.actor, &self.level.walker) {
             cache_name_height(actor, &self.level.textures, walker);
@@ -522,7 +573,16 @@ impl Online {
             return Ok(false);
         }
         self.hovered = self.pick(ScreenPoint { x, y }, input.left.pressed && !input.right.pressed);
+        if input.right.pressed && self.hovered.is_none() {
+            let tile = self.level.camera.unproject(ScreenPoint { x, y }, self.level.aligned_view()).tile();
+            self.hovered = self.entities.iter().find_map(|(&id, entity)| {
+                (entity.kind == Kind::Npc && (entity.walker.tile == tile
+                    || (self.level.map.id == 1000 && entity.stone_front(1) == Some(tile)))
+                    && entity.walker.destination().is_none()).then_some(id)
+            });
+        }
         if !input.left.pressed && !input.right.pressed { return Ok(true); }
+        self.cancel_approach();
         self.selected = self.hovered;
         self.message.clear();
         let Some(id) = self.selected else {
@@ -535,6 +595,11 @@ impl Online {
         let target = &self.entities[&id];
         if !input.right.pressed { return Ok(false); }
         let Some(walker) = &mut self.level.walker else { return Ok(false) };
+        if target.kind == Kind::Npc {
+            self.pending_npc = Some(id);
+            self.level.follow = true;
+            return Ok(false);
+        }
         if walker.destination().is_some() {
             walker.stop();
             self.message = "停稳后再右键交互".into();
@@ -549,33 +614,58 @@ impl Online {
             self.turn_or_pickup(to, false, connection)?;
             return Ok(false);
         }
-        if target.kind != Kind::Npc { return Ok(false); }
-        let from = walker.tile;
-        let to = target.walker.destination().unwrap_or(target.walker.tile);
-        let delta = (to.x - from.x, to.y - from.y);
-        let direction = cg_core::movement::DIRECTIONS.iter().position(|&(dx, dy)| {
-            delta == (dx, dy) || delta == (2 * dx, 2 * dy)
-        });
-        let Some(dir) = direction else {
-            self.message = "请靠近 NPC，站在直线或斜线一至两格内".into();
-            return Ok(false);
-        };
-        let (dx, dy) = cg_core::movement::DIRECTIONS[dir];
-        if delta != (dx, dy) && self.entities.values().any(|e| {
-            matches!(e.kind, Kind::Npc | Kind::Pet)
-                && e.walker.tile == (Tile { x: from.x + dx, y: from.y + dy })
-        }) {
-            self.message = "前方有其他对象，请换个位置".into();
-            return Ok(false);
-        }
-        if get_time() >= self.next_step_at {
-            let command = (b'A' + dir as u8) as char;
-            connection.send(format!("zA {} {} {} {}", number(from.x), number(from.y), command, number(self.sequence)))?;
-            walker.direction = dir as u16;
-            self.next_step_at = get_time() + WALK_INTERVAL;
-            self.message = format!("已请求交互  {}", target.label());
-        }
         Ok(false)
+    }
+
+    fn approach_npc(&mut self, id: i32, connection: &Connection) -> Result<(), String> {
+        let Some(walker) = &mut self.level.walker else { return Ok(()) };
+        let Some(target) = self.entities.get(&id).filter(|e| e.kind == Kind::Npc) else {
+            self.pending_npc = None;
+            walker.stop();
+            return Ok(());
+        };
+        let map = &self.level.map;
+        let to = target.walker.destination().unwrap_or(target.walker.tile);
+        let occupied = |tile| self.entities.values().any(|e| {
+            matches!(e.kind, Kind::Npc | Kind::Pet)
+                && (e.walker.tile == tile || e.walker.destination() == Some(tile))
+        });
+        let stone = map.id == 1000 && target.stone_front(2).is_some();
+        let mut goals = Vec::with_capacity(9);
+        for (dir, (dx, dy)) in cg_core::movement::DIRECTIONS.into_iter().enumerate() {
+            let near = Tile { x: to.x + dx, y: to.y + dy };
+            if occupied(near) { continue; }
+            let open = |tile| map.cell(tile).is_some_and(|c| c.walkable && !c.exit);
+            if !stone && open(near) { goals.push(near); }
+            if dir == target.facing as usize {
+                let far = Tile { x: near.x + dx, y: near.y + dy };
+                if (stone || !map.walkable(near) || walker.tile == far) && open(far) && !occupied(far) {
+                    goals.push(far);
+                }
+            }
+        }
+        if !goals.contains(&walker.tile) {
+            if walker.destination().is_some_and(|end| goals.contains(&end))
+                && !walker.remaining_path().any(|p| p == to) { return Ok(()); }
+            if !walker.go_to_any(map, &goals, &[to, target.walker.tile]) {
+                walker.stop();
+                self.pending_npc = None;
+                self.message = "无法到达交互位置".into();
+            }
+            return Ok(());
+        }
+        walker.stop();
+        if get_time() < self.next_step_at { return Ok(()); }
+        self.pending_npc = None;
+        let from = walker.tile;
+        let delta = ((to.x - from.x).signum(), (to.y - from.y).signum());
+        let dir = cg_core::movement::DIRECTIONS.iter().position(|&d| d == delta).ok_or("无效方向")?;
+        let command = (b'A' + dir as u8) as char;
+        connection.send(format!("zA {} {} {} {}", number(from.x), number(from.y), command, number(self.sequence)))?;
+        walker.direction = dir as u16;
+        self.next_step_at = get_time() + WALK_INTERVAL;
+        self.message = format!("已请求交互  {}", target.label());
+        Ok(())
     }
 
     pub(super) fn add_sprites<'a>(&'a self, sprites: &mut Vec<Sprite<'a>>) {
@@ -634,7 +724,7 @@ impl Online {
         labels.sort_by_key(|&(hover,selected,..)| (hover,selected));
         for (hover, selected, x, y, entity) in labels {
             let detail;
-            let label = if (hover || selected) && entity.kind != Kind::Gold && !entity.name.is_empty() {
+            let label = if (hover || selected) && !matches!(entity.kind, Kind::Gold | Kind::Npc) && !entity.name.is_empty() {
                 detail = if entity.level > 0 {
                     format!("{}  Lv.{}  {}",entity.category(),entity.level,entity.name)
                 } else {
