@@ -33,12 +33,12 @@ pub struct MapFile {
 pub(super) fn catalog(resources: &Resources, root: &Path) -> Vec<MapFile> {
     let mut files = Vec::new();
     for path in resources.files.keys().filter(|p| p.starts_with(root)) {
+        if path.parent().is_none_or(|p| p != root && p != root.join("0")) { continue; }
         if path.extension().and_then(|e| e.to_str()) != Some("dat") { continue; }
         let Some(id) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse().ok()) else {
             continue;
         };
-        let name = format!("{id}.cut");
-        let cut = resources.files.keys().find(|p| p.file_name().and_then(|s| s.to_str()) == Some(name.as_str())).cloned();
+        let cut = resources.map_cut(id);
         files.push(MapFile { id, path: path.clone(), cut });
     }
     files.sort_by_key(|m| m.id);
@@ -60,6 +60,7 @@ pub struct Picture {
 pub struct Cell {
     pub ground: u16,
     pub object: u16,
+    pub flags: u16,
     pub exit: bool,
     pub walkable: bool,
 }
@@ -71,6 +72,7 @@ pub struct Map {
     pub cells: Vec<Cell>,
     pub pictures: HashMap<(u16, bool), Picture>,
     pub margin: (f32, f32),
+    cuts: Option<Vec<u8>>,
 }
 
 fn word(b: &[u8], i: usize) -> u16 {
@@ -86,6 +88,27 @@ impl Resources {
         self.ensure_tiles()?;
         let map = self.maps.get(index).ok_or_else(|| io::Error::other("No map data"))?;
         map.read(self.tiles.as_ref().unwrap())
+    }
+
+    pub fn load_cached_map(&mut self, path: &Path, id: u32, width: i32, height: i32) -> io::Result<Map> {
+        self.ensure_tiles()?;
+        let file = MapFile { id, path: path.to_owned(), cut: self.map_cut(id) };
+        let data = file.data()?;
+        if !data.starts_with(b"MAP\x01") || dword(&data, 12) != width as u32 || dword(&data, 16) != height as u32 {
+            return Err(io::Error::other("Map cache header mismatch"));
+        }
+        file.decode(&data, self.tiles.as_ref().unwrap())
+    }
+
+    fn map_cut(&self, id: u32) -> Option<PathBuf> {
+        let name = format!("{id}.cut");
+        self.files.keys().find(|p| p.file_name().and_then(|s| s.to_str()) == Some(name.as_str())).cloned()
+    }
+
+    pub fn empty_map(&self, id: u32, width: i32, height: i32) -> Map {
+        let cuts = self.map_cut(id).and_then(|path| fs::read(path).ok()).filter(|b| valid_cut(b));
+        Map { id, width, height, cells: vec![Cell::default(); width as usize * height as usize],
+            pictures: HashMap::new(), margin: (32.0, 24.0), cuts }
     }
 
     pub fn picture_by_serial(&mut self, serial: u32) -> io::Result<Option<Picture>> {
@@ -120,7 +143,7 @@ impl Resources {
         Ok(())
     }
 
-    pub fn apply_region(&mut self, map: &mut Map, origin: Tile, width: usize, layers: &[Vec<u16>; 3]) -> io::Result<()> {
+    pub fn apply_region(&mut self, map: &mut Map, origin: Tile, width: usize, layers: &[Vec<u16>; 3]) -> io::Result<bool> {
         self.ensure_tiles()?;
         let n = layers[0].len();
         if !(1..=45).contains(&width) || n == 0 || n % width != 0 || n / width > 45
@@ -128,23 +151,29 @@ impl Resources {
             || origin.x > map.width - width as i32 || origin.y > map.height - (n / width) as i32 {
             return Err(io::Error::other("Invalid region"));
         }
-        let cuts = self.maps.iter().find(|m| m.id == map.id)
-            .and_then(|m| m.cut.as_ref()).map(fs::read).transpose()?;
-        let region = build(map.id, width as u32, (n / width) as u32, self.tiles.as_ref().unwrap(), cuts,
+        let region = build(map.id, width as u32, (n / width) as u32, self.tiles.as_ref().unwrap(), map.cuts.take(),
             |i| (layers[0][i], layers[1][i], 0xc000 | (layers[2].get(i).copied().unwrap_or(0) & 0x01ff)));
+        map.cuts = region.cuts;
         map.pictures.extend(region.pictures);
         map.margin.0 = map.margin.0.max(region.margin.0);
         map.margin.1 = map.margin.1.max(region.margin.1);
+        let mut changed = false;
         for (i, cell) in region.cells.into_iter().enumerate() {
             let offset = (origin.y as usize + i / width) * map.width as usize + origin.x as usize + i % width;
+            let old = &map.cells[offset];
+            changed |= (old.ground, old.object, old.flags) != (cell.ground, cell.object, cell.flags);
             map.cells[offset] = cell;
         }
-        Ok(())
+        Ok(changed)
     }
 }
 
 impl MapFile {
     fn read(&self, tiles: &TileIndex) -> io::Result<Map> {
+        self.decode(&self.data()?, tiles)
+    }
+
+    fn data(&self) -> io::Result<Vec<u8>> {
         if fs::metadata(&self.path)?.len() > 24_000_020 {
             return Err(io::Error::other("Oversized map file"));
         }
@@ -158,17 +187,27 @@ impl MapFile {
         if !(1..=4_000_000).contains(&area) || data.len() != 20 + 6 * area as usize {
             return Err(io::Error::other("Incomplete or oversized map"));
         }
-        let n = area as usize;
+        Ok(data)
+    }
+
+    fn decode(&self, data: &[u8], tiles: &TileIndex) -> io::Result<Map> {
+        let width = dword(data, 12);
+        let height = dword(data, 16);
+        let n = width as usize * height as usize;
         let cuts = self.cut.as_ref().map(fs::read).transpose()?;
         if let Some(bytes) = &cuts {
-            if !bytes.starts_with(b"CUT") || bytes.len() < 12 || (bytes.len() - 12) % 18 != 0 {
+            if !valid_cut(bytes) {
                 return Err(io::Error::other("Invalid CUT data"));
             }
         }
         Ok(build(self.id, width, height, tiles, cuts, |i| (
-            word(&data, 20 + i * 2), word(&data, 20 + (i + n) * 2), word(&data, 20 + (i + 2 * n) * 2),
+            word(data, 20 + i * 2), word(data, 20 + (i + n) * 2), word(data, 20 + (i + 2 * n) * 2),
         )))
     }
+}
+
+fn valid_cut(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"CUT") && bytes.len() >= 12 && (bytes.len() - 12) % 18 == 0
 }
 
 fn build(id: u32, width: u32, height: u32, tiles: &TileIndex, cuts: Option<Vec<u8>>,
@@ -200,9 +239,9 @@ fn build(id: u32, width: u32, height: u32, tiles: &TileIndex, cuts: Option<Vec<u
                 1 => ground != 0 && ground_passage == 1,
                 _ => false,
             });
-            cells.push(Cell { ground, object, exit, walkable });
+            cells.push(Cell { ground, object, flags: flag, exit, walkable });
         }
-        Map { id, width: width as i32, height: height as i32, cells, pictures, margin }
+        Map { id, width: width as i32, height: height as i32, cells, pictures, margin, cuts }
 }
 
 fn picture(tiles: &TileIndex, cuts: Option<&[u8]>, id: u16, object: bool) -> Option<Picture> {

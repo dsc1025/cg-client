@@ -1,7 +1,7 @@
 use super::*;
 use super::super::messages::Messages;
 use crate::{audio::Audio, network::{Connection, integer, number}, render::sprite::Sprite, ui::Ui};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 const WALK_INTERVAL: f64 = 0.250;
 const TURN_PICKUP_INTERVAL: f64 = 0.500;
@@ -56,6 +56,8 @@ impl Entity {
 
 pub struct Online {
     level: Level,
+    cache: Option<map_cache::MapCache>,
+    pub(in crate::scene) minimap: MiniMap,
     group: i32,
     sequence: i32,
     player: i32,
@@ -105,18 +107,14 @@ fn packet(op: &str, fields: &[i32]) -> String {
 
 impl Online {
     pub fn new(text: &str, player: i32, image: u32, resources: &mut Resources, audio: &mut Audio,
-               connection: &Connection) -> Result<Self, String> {
-        let [group, floor, width, height, x, y, _, _, _, music, _, sequence] = numbers(text)?;
+               connection: &Connection, server: &str, account: &str, role: i32) -> Result<Self, String> {
+        let header = numbers(text)?;
+        let [group, floor, width, height, x, y, _, _, _, music, _, sequence] = header;
         let area = i64::from(width) * i64::from(height);
         if !(1..=4_000_000).contains(&area) || !(0..width).contains(&x) || !(0..height).contains(&y)
             || floor < 0 || !(0..6).contains(&group) { return Err("地图尺寸或坐标无效".into()); }
-        let cached = resources.maps.iter().position(|m| group == 0 && m.id == floor as u32)
-            .and_then(|i| resources.load_map(i).ok())
-            .filter(|m| m.width == width && m.height == height);
-        let map = cached.unwrap_or_else(|| Map {
-            id: floor as u32, width, height, cells: vec![Default::default(); area as usize],
-            pictures: HashMap::new(), margin: (32.0, 24.0),
-        });
+        let (cache, map) = map_cache::MapCache::open(server, &header, resources);
+        let minimap = MiniMap::new(&map, map_cache::exploration_path(server,&header,account,role));
         let pos = Tile { x, y };
         let mut camera = Camera::default();
         camera.focus(pos.center());
@@ -125,27 +123,44 @@ impl Online {
             visible: Vec::new(), textures: Textures::default(),
         };
         let world = Self {
-            level, group, sequence, player, actor: actor(resources, image),
+            level, cache, minimap, group, sequence, player, actor: actor(resources, image),
             entities: BTreeMap::new(), show_names: true, hovered: None, selected: None,
             sent: None, next_step_at: 0.0, next_turn_pickup_at: 0.0,
             pending: Default::default(), requested: pos, name: String::new(),
             message: "正在加载地块".into(), ready: false, deadline: get_time() + 20.0,
         };
-        world.request(pos, connection)?;
+        world.request(pos, true, connection)?;
         let track = u16::try_from(music).unwrap_or(0);
         audio.select_scene(if track > 0 { track } else { audio.config.world_bgm });
         Ok(world)
     }
 
-    fn request(&self, pos: Tile, connection: &Connection) -> Result<(), String> {
+    fn request(&self, pos: Tile, full: bool, connection: &Connection) -> Result<(), String> {
         let map = &self.level.map;
         let left = (pos.x-22).max(0);
         let right = (pos.x+23).min(map.width);
         let top = (pos.y-22).max(0);
         let bottom = (pos.y+23).min(map.height);
+        let old = self.requested;
+        if full || pos.x.abs_diff(old.x) >= 45 || pos.y.abs_diff(old.y) >= 45 {
+            return self.request_rect([left, top, right, bottom], connection);
+        }
+        let x0 = left.max(old.x-22);
+        let x1 = right.min(old.x+23);
+        let y0 = top.max(old.y-22);
+        let y1 = bottom.min(old.y+23);
+        for rect in [[left,top,x0,bottom], [x1,top,right,bottom], [x0,top,x1,y0], [x0,y1,x1,bottom]] {
+            self.request_rect(rect, connection)?;
+        }
+        Ok(())
+    }
+
+    fn request_rect(&self, [left,top,right,bottom]: [i32;4], connection: &Connection) -> Result<(), String> {
+        if left >= right || top >= bottom { return Ok(()); }
         // Each reply must fit in the server's 16 KiB encrypted frame.
-        for y in (top..bottom).step_by(22) {
-            connection.send(packet("UUN", &[self.group, map.id as i32, left, y, right, (y+22).min(bottom)]))?;
+        let rows = 990 / (right-left);
+        for y in (top..bottom).step_by(rows as usize) {
+            connection.send(packet("UUN", &[self.group, self.level.map.id as i32, left, y, right, (y+rows).min(bottom)]))?;
         }
         Ok(())
     }
@@ -168,7 +183,17 @@ impl Online {
                 });
             }
         }
-        resources.apply_region(map, Tile { x, y }, (right-x) as usize, &layers).map_err(|e| e.to_string())?;
+        if layers[0].len() != n || layers[1].len() != n || parts.next().is_some() {
+            return Err("地图图层尺寸不符".into());
+        }
+        let changed = resources.apply_region(map, Tile { x, y }, (right-x) as usize, &layers).map_err(|e| e.to_string())?;
+        if changed { self.minimap.changed(); }
+        if let Some(cache) = &mut self.cache {
+            if let Err(e) = cache.store(map, [x,y,right,bottom], changed) {
+                log::warn!("Cannot save map cache {group}/{floor}: {e}");
+                self.cache = None;
+            }
+        }
         if let Some(w) = &self.level.walker {
             if (x..right).contains(&w.tile.x) && (y..bottom).contains(&w.tile.y) {
                 if !self.ready { self.message.clear(); }
@@ -182,6 +207,17 @@ impl Online {
         match op {
             "TeD" => self.name = rest.replace("\\z", "|").replace("\\c", ",").replace("\\y", "\\"),
             "aBS" => self.region(rest, resources)?,
+            "jmb" => {
+                let [group, floor, x, y, right, bottom, ground, object, flags] = numbers(rest)?;
+                let map = &self.level.map;
+                if group != self.group || floor != map.id as i32 || x < 0 || y < 0
+                    || right <= x || bottom <= y || right > map.width || bottom > map.height
+                    || right-x > 45 || bottom-y > 45 { return Ok(()); }
+                let rect = [x,y,right,bottom];
+                if map_cache::checksums(map, rect) != Some([ground,object,flags]) {
+                    self.request_rect(rect, connection)?;
+                }
+            }
             "QBt" => {
                 let [x, y, direction] = numbers(rest)?;
                 let tile = Tile { x, y };
@@ -192,7 +228,7 @@ impl Online {
                     self.sent = None;
                     self.pending.clear();
                     self.requested = tile;
-                    self.request(tile, connection)?;
+                    self.request(tile, true, connection)?;
                 }
             }
             "nsY" => for record in rest.split('\t') {
@@ -335,7 +371,19 @@ impl Online {
         if !self.ready && get_time() > self.deadline { return Err("地图加载超时".into()); }
         let player = self.level.walker.as_ref().ok_or("缺少玩家坐标")?;
         let exit = self.level.map.cell(player.tile).is_some_and(|cell| cell.exit);
-        let consumed = panel_input || messages.update(input, player.tile, exit, connection);
+        let mut goal = None;
+        let consumed = panel_input || messages.update(input, player.tile, exit, connection)
+            || self.minimap.input(input, &self.level.map, player.tile, &mut goal);
+        if let Some(tile) = goal {
+            let walker = self.level.walker.as_mut().ok_or("缺少玩家坐标")?;
+            if walker.go(&self.level.map, tile) {
+                self.selected = None;
+                self.message.clear();
+                self.level.follow = true;
+            } else {
+                self.message = "目标位置无法到达".into();
+            }
+        }
         if consumed {
             self.hovered = None;
         } else {
@@ -361,6 +409,7 @@ impl Online {
         let arrived = self.sent.is_some() && self.sent == walker.next_tile()
             && walker.update_online(dt, WALK_INTERVAL as f32);
         let tile = walker.tile;
+        if self.ready { self.minimap.update(&self.level.map, tile, resources); }
         if self.sent == Some(tile) { self.sent = None; }
         if let Some(actor) = &mut self.actor { actor.update(walker, dt, effects); }
         if self.level.follow { self.level.camera.focus(walker.position()); }
@@ -369,7 +418,7 @@ impl Online {
             connection.send(packet("pg", &[10, 0, tile.x, tile.y, 8]))?;
         }
         if tile.x.abs_diff(self.requested.x).max(tile.y.abs_diff(self.requested.y)) >= 4 {
-            self.request(tile, connection)?;
+            self.request(tile, false, connection)?;
             self.requested = tile;
         }
         self.level.prepare(resources, self.actor.as_ref());
@@ -412,7 +461,8 @@ impl Online {
             let hit = if entity.kind == Kind::Gold {
                 let p = self.level.camera.project(pos, self.level.aligned_view());
                 vec2(mouse.x - p.x, mouse.y - p.y + 5.0).length_squared() <= 81.0
-            } else if let Some((image, sprite)) = entity.sprite(&self.level.textures) {
+            } else if let Some((image, mut sprite)) = entity.sprite(&self.level.textures) {
+                if entity.kind != Kind::Item { self.level.align_actor(&mut sprite, self.level.aligned_view()); }
                 image.hit(&sprite, vec2(world.x - pos.x, world.y - pos.y))
             } else {
                 world.tile() == pos.tile()
@@ -529,8 +579,12 @@ impl Online {
     }
 
     pub(super) fn add_sprites<'a>(&'a self, sprites: &mut Vec<Sprite<'a>>) {
+        let view = self.level.aligned_view();
         for (&id, entity) in &self.entities {
             if let Some((_, mut sprite)) = entity.sprite(&self.level.textures) {
+                if matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc) {
+                    self.level.align_actor(&mut sprite, view);
+                }
                 if self.hovered == Some(id) { sprite.tint = Color::new(1.0, 1.0, 0.72, 1.0); }
                 sprites.push(sprite);
             }
@@ -546,16 +600,18 @@ impl Online {
             if y < 18.0 { p.y + 18.0 } else { y }
         };
         if let Some(walker) = self.level.walker.as_ref().filter(|_| self.show_names) {
-            let p = self.level.camera.project(walker.position(), view);
+            let p = self.level.actor_point(walker.position());
             let height = self.actor.as_ref().and_then(|a| a.name_height).unwrap_or(48.0);
             let y = above(p, height);
             if y <= screen_height()-42.0 {
-                ui.name_label(player_name, p.x-ui.width(player_name,16)*0.5, y, SKYBLUE);
+                ui.name_label(player_name, p.x, y, SKYBLUE, false);
             }
         }
         let mut labels = Vec::new();
         for (&id, entity) in &self.entities {
-            let p = self.level.camera.project(entity.walker.position(), view);
+            let character = matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc);
+            let p = if character { self.level.actor_point(entity.walker.position()) }
+                else { self.level.camera.project(entity.walker.position(), view) };
             let selected = self.selected == Some(id);
             let hover = self.hovered == Some(id);
             if selected { self.level.outline_at(entity.walker.position(), GOLD); }
@@ -564,7 +620,6 @@ impl Online {
                 draw_circle(p.x, p.y-6.0, 6.5, GOLD);
                 draw_circle(p.x-2.0, p.y-8.0, 2.0, WHITE);
             }
-            let character = matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc);
             if !selected && !hover && (entity.name.is_empty() || (!self.show_names && character)) { continue; }
             let y = if character {
                 let height = entity.actor.as_ref().and_then(|a| a.name_height).or_else(|| {
@@ -587,14 +642,14 @@ impl Online {
                 };
                 &detail
             } else { entity.label() };
-            let width = ui.width(label, 16);
-            if selected || hover {
-                draw_rectangle(x-width*0.5-5.0, y-16.0, width+10.0, 21.0, Color::from_rgba(8, 16, 24, 210));
-            }
             let color = if selected { GOLD } else if hover { SKYBLUE } else { WHITE };
             if matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc) {
-                ui.name_label(label, x-width*0.5, y, color);
+                ui.name_label(label, x, y, color, selected || hover);
             } else {
+                let width = ui.width(label, 16);
+                if selected || hover {
+                    draw_rectangle(x-width*0.5-5.0, y-16.0, width+10.0, 21.0, Color::from_rgba(8, 16, 24, 210));
+                }
                 ui.label(label, x-width*0.5, y, 16, color);
             }
         }
@@ -605,6 +660,9 @@ impl Online {
         draw_rectangle(0.0, screen_height()-38.0, screen_width(), 38.0, panel);
         if !messages.modal() {
             ui.center(&self.message, screen_height()-56.0, 18, GOLD);
+            if let Some(walker) = self.level.walker.as_ref().filter(|_| self.ready) {
+                self.minimap.draw(ui, walker.tile, walker.destination());
+            }
         }
         messages.draw(ui);
     }

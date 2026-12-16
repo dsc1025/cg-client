@@ -366,8 +366,13 @@ impl Login {
                 self.desktop.close_all();
                 self.battle = Battle::default();
                 self.messages.change_map();
-                let mut next = Online::new(rest, self.player.ok_or("缺少玩家编号")?, image, resources, audio, connection)?;
-                if let Some(world) = &self.world { next.show_names = world.show_names; }
+                if let Some(world) = &mut self.world { world.minimap.save(); }
+                let mut next = Online::new(rest, self.player.ok_or("缺少玩家编号")?, image, resources, audio,
+                    connection, &self.server, &self.fields[0].value, self.roles[self.selected].registration)?;
+                if let Some(world) = &self.world {
+                    next.show_names = world.show_names;
+                    next.minimap.inherit(&world.minimap);
+                }
                 if self.world.is_none() {
                     for role in &mut self.roles { role.release_preview(); }
                 }
@@ -506,6 +511,11 @@ impl Login {
                 true
             } else if self.messages.modal() {
                 false
+            } else if !self.desktop.editing()
+                && (input.keys_down.contains(&KeyCode::LeftControl) || input.keys_down.contains(&KeyCode::RightControl))
+                && (input.keys_pressed.contains(&KeyCode::Q) || input.keys_pressed.contains(&KeyCode::S)) {
+                world.minimap.toggle();
+                true
             } else {
                 self.desktop.update(input,connection,resources,world.stationary_tile())
             };

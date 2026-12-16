@@ -2,6 +2,8 @@ use macroquad::prelude::*;
 use macroquad::miniquad::window;
 use crate::input::FrameInput;
 
+mod names;
+
 fn text_origin(x: f32, y: f32) -> Vec2 {
     let scale = window::dpi_scale();
     (vec2(x, y) * scale).round() / scale
@@ -166,6 +168,7 @@ fn rgba([r,g,b,a]: [u8;4]) -> Color { Color::from_rgba(r,g,b,a) }
 
 #[derive(Clone)]
 pub struct Ui {
+    names: Option<std::rc::Rc<std::cell::RefCell<names::Names>>>,
     font: Option<Font>,
     pub(super) skin: Skin,
     pub(super) interactive: bool,
@@ -174,12 +177,18 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(path: Option<&std::path::Path>) -> Self {
+        let mut names = None;
         let mut font = path.into_iter().chain([
             std::path::Path::new("C:/Windows/Fonts/msyh.ttc"),
             std::path::Path::new("C:/Windows/Fonts/simhei.ttf"),
             std::path::Path::new("/System/Library/Fonts/PingFang.ttc"),
             std::path::Path::new("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
-        ]).find_map(|p| load_ttf_font_from_bytes(&std::fs::read(p).ok()?).ok());
+        ]).find_map(|p| {
+            let bytes = std::fs::read(p).ok()?;
+            let font = load_ttf_font_from_bytes(&bytes).ok()?;
+            names = names::Names::new(bytes).map(|cache| std::rc::Rc::new(std::cell::RefCell::new(cache)));
+            Some(font)
+        });
         if let Some(font) = &mut font {
             font.set_filter(macroquad::miniquad::FilterMode::Nearest);
             macroquad::text::set_default_font(font.clone());
@@ -194,7 +203,6 @@ impl Ui {
         }
         measure_text("CROSSGATE", title_font.as_ref().or(font.as_ref()), 52, 1.0);
         for (size, text) in [
-            (16, "F4 Grid F7 Resources F8 Animations F9 Offline map F10 Audio"),
             (18, "记住密码服务器 0123456789 /"),
             (21, "返回标题选服服务器账号密码创建重新登录 Enter F2 0123456789"),
             (24, "Enter  -  选择服务器"),
@@ -202,7 +210,7 @@ impl Ui {
         ] {
             measure_text(text, font.as_ref(), size, 1.0);
         }
-        Self { font, title_font, skin: Skin::default(), interactive: true }
+        Self { font, title_font, names, skin: Skin::default(), interactive: true }
     }
 
     pub fn title(&self, text: &str, y: f32, size: u16, color: Color) {
@@ -225,7 +233,14 @@ impl Ui {
         });
     }
 
-    pub fn name_label(&self, text: &str, x: f32, y: f32, color: Color) {
+    pub fn name_label(&self, text: &str, center: f32, y: f32, color: Color, highlight: bool) {
+        if text.is_empty() { return; }
+        if let Some(names) = &self.names {
+            if names.borrow_mut().draw(text,center,y,color,highlight).is_some() { return; }
+        }
+        let width = self.width(text,16);
+        let x = center-width*0.5;
+        if highlight { draw_rectangle(x-5.0,y-16.0,width+10.0,21.0,Color::from_rgba(8,16,24,210)); }
         let offset = 1.0 / window::dpi_scale();
         self.label(text, x+offset, y+offset, 16, Color::from_rgba(0, 0, 0, 200));
         self.label(text, x, y, 16, color);

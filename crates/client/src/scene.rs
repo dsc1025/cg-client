@@ -271,27 +271,6 @@ impl Scene {
                 }
                 let alpha = 0.8 + 0.2 * (elapsed.max(0.0) * 3.0).cos();
                 ui.center("Enter  -  选择服务器",center+46.0,24,Color::new(0.5,0.85,1.0,alpha*reveal(0.92,0.46)));
-                let tools = ["F4  Grid","F7  Resources","F8  Animations","F9  Offline map","F10  Audio"];
-                let widths = tools.map(|label| ui.width(label,16));
-                let available = screen_width()-32.0;
-                let fits = |n| widths.chunks(n).all(|row| {
-                    row.iter().sum::<f32>() + 24.0*(row.len()-1) as f32 <= available
-                });
-                let cols = [5,3,2].into_iter().find(|&n| fits(n)).unwrap_or(1);
-                let mut y = screen_height()-20.0-(tools.len().div_ceil(cols)-1) as f32*24.0;
-                if y > center+78.0 {
-                    for (row,items) in tools.chunks(cols).enumerate() {
-                        let start = row*cols;
-                        let width = widths[start..start+items.len()].iter().sum::<f32>() + 24.0*(items.len()-1) as f32;
-                        let mut x = (screen_width()-width)*0.5;
-                        for (i,label) in items.iter().enumerate() {
-                            let alpha = reveal(1.1+(start+i) as f32*0.08,0.38);
-                            ui.label(label,x,y,16,Color::new(0.59,0.65,0.73,alpha));
-                            x += widths[start+i]+24.0;
-                        }
-                        y += 24.0;
-                    }
-                }
             }
             Self::Servers => servers.draw(ui),
             Self::Login(form) => form.draw(ui, resources),

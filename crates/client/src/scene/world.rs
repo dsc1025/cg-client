@@ -7,9 +7,12 @@ use macroquad::prelude::*;
 use super::assets::{Effects, Textures};
 use super::centered_text;
 use crate::input::FrameInput;
-use crate::render::sprite::{Layer, draw_sprites};
+use crate::render::sprite::{Layer, Sprite, draw_sprites};
 
 mod online;
+mod map_cache;
+mod minimap;
+pub(in crate::scene) use minimap::MiniMap;
 mod battle;
 pub(super) use battle::Battle;
 pub(super) use online::Online;
@@ -96,6 +99,18 @@ fn viewport() -> ScreenPoint {
 }
 
 impl Level {
+    fn actor_point(&self, position: WorldPoint) -> ScreenPoint {
+        let point = self.camera.project(position, viewport());
+        let scale = macroquad::miniquad::window::dpi_scale();
+        ScreenPoint { x: (point.x*scale).round()/scale, y: (point.y*scale).round()/scale }
+    }
+
+    fn align_actor(&self, sprite: &mut Sprite<'_>, view: ScreenPoint) {
+        let point = self.camera.project(sprite.position, view);
+        let anchor = self.actor_point(sprite.position);
+        sprite.anchor += vec2(point.x-anchor.x, point.y-anchor.y) / (sprite.size*self.camera.zoom());
+    }
+
     fn aligned_view(&self) -> ScreenPoint {
         let view = viewport();
         let origin = self.camera.project(WorldPoint { x: 0.0, y: 0.0 }, view);
@@ -169,11 +184,6 @@ impl Level {
                 self.camera.pan_pixels(-input.movement.0, -input.movement.1);
             }
         }
-        if input.wheel.1 != 0.0 {
-            let anchor = if self.follow { viewport() } else { mouse };
-            let factor = if input.wheel.1 > 0.0 { 1.25 } else { 0.8 };
-            self.camera.zoom_at(anchor, viewport(), factor);
-        }
         if input.keys_pressed.contains(&KeyCode::Home) {
             self.camera = Camera::default();
             self.follow = true;
@@ -227,9 +237,10 @@ impl Level {
         let mut marker = None;
         if let Some(walker) = &self.walker {
             let pos = walker.position();
-            if let Some(sprite) = actor.and_then(|a| self.textures.actor(
+            if let Some(mut sprite) = actor.and_then(|a| self.textures.actor(
                 a.pack, &a.animation.clips[a.clip], a.player.index, pos,
             )) {
+                if online.is_some() { self.align_actor(&mut sprite, view); }
                 sprites.push(sprite);
             } else {
                 marker = Some(self.camera.project(pos, view));
@@ -339,6 +350,13 @@ impl Viewer {
         if pressed.contains(&KeyCode::P) {
             res.cycle_palette(1);
             level.textures = Textures::default();
+        }
+        if input.wheel.1 != 0.0 {
+            let anchor = if level.follow { viewport() } else {
+                ScreenPoint { x: input.position.0, y: input.position.1 }
+            };
+            let factor = if input.wheel.1 > 0.0 { 1.25 } else { 0.8 };
+            level.camera.zoom_at(anchor, viewport(), factor);
         }
         level.control(input, dt, &mut self.message, true);
         if let Some(walker) = &mut level.walker {
