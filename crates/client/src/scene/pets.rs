@@ -211,9 +211,6 @@ impl Pets {
         let v = &pet.values;
         let x = p.x+PADDING+210.0;
         ui.button(details(p),if self.detailed { "概况" } else { "详细" },false);
-        let heading = format!("{}  Lv.{}",pet.name.chars().take(5).collect::<String>(),v[9]);
-        let heading_x = x.min(skills(p).x-12.0-ui.width(&heading,21));
-        ui.label(&heading,heading_x,p.y+29.0,21,GOLD);
         for (i,label) in STATES.iter().enumerate() { ui.button(state(p,i),label,v[24]&15==i as i32); }
         ui.label(&self.notice,p.x+392.0,p.y+406.0,17,GOLD);
         if self.show_skills {
@@ -241,9 +238,9 @@ impl Pets {
         }
         let lines = [
             format!("HP  {} / {}     MP  {} / {}",v[3],v[4],v[5],v[6]),
-            format!("经验  {} / {}    忠诚  {}",v[7],v[8],v[15]),
+            format!("等级 {}    经验 {} / {}",v[9],v[7],v[8]),
             format!("攻击 {}    防御 {}    敏捷 {}",v[10],v[11],v[12]),
-            format!("精神 {}    回复 {}",v[13],v[14]),
+            format!("精神 {}    回复 {}    忠诚 {}",v[13],v[14],v[15]),
             format!("地 {}    水 {}    火 {}    风 {}",v[16],v[17],v[18],v[19]),
         ];
         for (i,line) in lines.iter().enumerate() { ui.label(line,x,p.y+81.0+i as f32*28.0,18,WHITE); }

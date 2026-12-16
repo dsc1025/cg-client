@@ -82,14 +82,22 @@ impl WindowFrame {
             label.push('…');
         }
         ui.label(&label,p.x+PADDING*s,p.y+29.0*s,size,Color::from_rgba(240,231,201,255));
-        let x = close.x+close.w*0.5;
-        let y = close.y+close.h*0.5;
+        let x = (close.x+close.w*0.5).round();
+        let y = (close.y+close.h*0.5).round();
         if ui.interactive && close.contains(mouse_position().into()) {
             draw_circle(x,y,15.0*s,Color::from_rgba(190,67,70,235));
         }
-        let d = 6.0*s;
-        draw_line(x-d,y-d,x+d,y+d,2.0*s,WHITE);
-        draw_line(x-d,y+d,x+d,y-d,2.0*s,WHITE);
+        let radius = (7.0*s).round().max(2.0) as i32;
+        let stroke = s.round().max(1.0);
+        for row in 0..radius {
+            let offset = row as f32;
+            let inner = (offset-stroke).max(0.0);
+            let outer = (offset+1.0+stroke).min(radius as f32);
+            for top in [y-1.0-offset,y+offset] {
+                draw_rectangle(x-outer,top,outer-inner,1.0,WHITE);
+                draw_rectangle(x+inner,top,outer-inner,1.0,WHITE);
+            }
+        }
     }
 }
 
