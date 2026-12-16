@@ -5,7 +5,7 @@ use macroquad::prelude::*;
 use crate::input::{ButtonState, FrameInput};
 
 pub struct Renderer {
-    show_stats: bool,
+    pub(crate) show_stats: bool,
     sample_time: f32,
     frames: u32,
     stats: String,
@@ -19,10 +19,6 @@ impl Renderer {
             frames: 0,
             stats: String::new(),
         }
-    }
-
-    pub fn toggle_stats(&mut self) {
-        self.show_stats = !self.show_stats;
     }
 
     pub fn draw_overlay(&mut self, delta: f32, input: &FrameInput) {

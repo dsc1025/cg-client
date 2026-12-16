@@ -161,7 +161,7 @@ impl Creation {
         let layout = Layout::new();
         let key = |k| input.keys_pressed.contains(&k);
         if self.naming {
-            if key(KeyCode::F2) || key(KeyCode::Escape) || clicked(input,points::Form::back()) {
+            if key(KeyCode::Escape) || clicked(input,points::Form::back()) {
                 self.naming = false;
                 self.points.message.clear();
                 window::set_ime_enabled(false);
@@ -169,7 +169,7 @@ impl Creation {
             }
             return self.points.update(input);
         }
-        if key(KeyCode::F2) || key(KeyCode::Escape) || clicked(input,layout.back) {
+        if key(KeyCode::Escape) || clicked(input,layout.back) {
             self.finish();
             return false;
         }
@@ -255,6 +255,6 @@ impl Creation {
         if self.colors[self.choice.color].is_some() {
             ui.button_sized(layout.confirm,"确定形象  Enter",true,17);
         }
-        ui.button_sized(layout.back,"返回选角  F2",false,17);
+        ui.button_sized(layout.back,"返回选角",false,17);
     }
 }

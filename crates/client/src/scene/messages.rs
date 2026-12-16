@@ -165,7 +165,6 @@ pub struct Messages {
 }
 
 impl Messages {
-    pub(super) fn editing(&self) -> bool { self.active }
 
     fn next_channel(&mut self) { self.channel = (self.channel+1)%CHANNELS.len(); }
 

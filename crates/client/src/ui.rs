@@ -204,7 +204,7 @@ impl Ui {
         measure_text("CROSSGATE", title_font.as_ref().or(font.as_ref()), 52, 1.0);
         for (size, text) in [
             (18, "记住密码服务器 0123456789 /"),
-            (21, "返回标题选服服务器账号密码创建重新登录 Enter F2 0123456789"),
+            (21, "返回标题选服服务器账号密码创建重新登录 Enter 0123456789"),
             (24, "Enter  -  选择服务器"),
             (36, "选择服务器账号登录"),
         ] {

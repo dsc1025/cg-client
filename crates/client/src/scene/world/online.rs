@@ -70,7 +70,6 @@ pub struct Online {
     player: i32,
     actor: Option<Actor>,
     entities: BTreeMap<i32, Entity>,
-    pub(in crate::scene) show_names: bool,
     hovered: Option<i32>,
     selected: Option<i32>,
     pending_npc: Option<i32>,
@@ -134,7 +133,7 @@ impl Online {
         };
         let world = Self {
             level, cache, minimap, group, sequence, player, actor: actor(resources, image),
-            entities: BTreeMap::new(), show_names: true, hovered: None, selected: None, pending_npc: None,
+            entities: BTreeMap::new(), hovered: None, selected: None, pending_npc: None,
             sent: None, next_step_at: 0.0, next_turn_pickup_at: 0.0,
             pending: Default::default(), requested: pos, name: String::new(),
             event_sequence: 0, warp: None,
@@ -425,7 +424,6 @@ impl Online {
         if consumed {
             self.hovered = None;
         } else {
-            if input.keys_pressed.contains(&KeyCode::F11) { self.show_names = !self.show_names; }
             let ground = self.pointer(input, connection)?;
             if self.ready { self.level.control(input, dt, &mut self.message, ground); }
         }
@@ -681,7 +679,7 @@ impl Online {
         }
     }
 
-    pub fn draw(&self, ui: &Ui, resources: &Resources, messages: &Messages, player_name: &str) {
+    pub fn draw(&self, ui: &Ui, resources: &Resources, messages: &Messages, player_name: &str, show_names: bool) {
         clear_background(Color::from_rgba(20, 26, 36, 255));
         self.level.draw(self.actor.as_ref(), false, resources, Some(self));
         let view = self.level.aligned_view();
@@ -689,7 +687,7 @@ impl Online {
             let y = p.y - height * self.level.camera.zoom() - 6.0;
             if y < 18.0 { p.y + 18.0 } else { y }
         };
-        if let Some(walker) = self.level.walker.as_ref().filter(|_| self.show_names) {
+        if let Some(walker) = self.level.walker.as_ref().filter(|_| show_names) {
             let p = self.level.actor_point(walker.position());
             let height = self.actor.as_ref().and_then(|a| a.name_height).unwrap_or(48.0);
             let y = above(p, height);
@@ -710,7 +708,7 @@ impl Online {
                 draw_circle(p.x, p.y-6.0, 6.5, GOLD);
                 draw_circle(p.x-2.0, p.y-8.0, 2.0, WHITE);
             }
-            if !selected && !hover && (entity.name.is_empty() || (!self.show_names && character)) { continue; }
+            if !selected && !hover && (entity.name.is_empty() || (!show_names && character)) { continue; }
             let y = if character {
                 let height = entity.actor.as_ref().and_then(|a| a.name_height).or_else(|| {
                     let image = self.level.textures.get(entity.picture?.key)?;

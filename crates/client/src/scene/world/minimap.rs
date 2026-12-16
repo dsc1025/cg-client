@@ -261,7 +261,7 @@ impl MiniMap {
 
     pub fn draw(&self, ui: &Ui, walker: &Walker) {
         if !self.open {
-            ui.button_sized(Self::button(),"地图   Ctrl+Q",false,16);
+            ui.button_sized(Self::button(),"地图   M",false,16);
             return;
         }
         let p = self.bounds();

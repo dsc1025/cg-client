@@ -101,7 +101,7 @@ impl Registration {
         let layout = LoginLayout::new();
         let key = |k| input.keys_pressed.contains(&k);
         if self.submitting { return Action::None; }
-        if key(KeyCode::Escape) || key(KeyCode::F2) || clicked(input,layout.back) {
+        if key(KeyCode::Escape) || clicked(input,layout.back) {
             self.form = None;
             self.error.clear();
             return Action::Back;
@@ -156,6 +156,6 @@ impl Registration {
         }
         ui.button_sized(layout.register,"确认创建",true,21);
         if !self.error.is_empty() { ui.center(&self.error,layout.register.y+71.0,17,GOLD); }
-        draw_action(ui,layout.back,"返回登录  F2",false,21,self.submitting);
+        draw_action(ui,layout.back,"返回登录",false,21,self.submitting);
     }
 }

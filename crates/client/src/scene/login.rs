@@ -167,7 +167,6 @@ impl Login {
         self.battle.active || self.world.as_ref().is_none_or(Online::ready)
     }
 
-    pub fn text_focus(&self) -> bool { self.editing() || self.creation.naming || self.messages.editing() || self.desktop.editing() }
 
     pub fn in_world(&self) -> bool { self.world.is_some() }
 
@@ -370,7 +369,6 @@ impl Login {
                 let mut next = Online::new(rest, self.player.ok_or("缺少玩家编号")?, image, resources, audio,
                     connection, &self.server, &self.fields[0].value, self.roles[self.selected].registration)?;
                 if let Some(world) = &self.world {
-                    next.show_names = world.show_names;
                     next.minimap.inherit(&world.minimap);
                 }
                 if self.world.is_none() {
@@ -390,7 +388,7 @@ impl Login {
     }
 
     fn tick(&mut self, dt: f32, input: &FrameInput, resources: &mut Resources,
-            effects: &mut Effects, audio: &mut Audio) -> Result<(), String> {
+            effects: &mut Effects, audio: &mut Audio, show_stats: &mut bool) -> Result<(), String> {
         let key = |k| input.keys_pressed.contains(&k);
         if self.editing() {
             let layout = LoginLayout::new();
@@ -512,12 +510,13 @@ impl Login {
             } else if self.messages.modal() {
                 false
             } else if !self.desktop.editing()
-                && (input.keys_down.contains(&KeyCode::LeftControl) || input.keys_down.contains(&KeyCode::RightControl))
-                && (input.keys_pressed.contains(&KeyCode::Q) || input.keys_pressed.contains(&KeyCode::S)) {
+                && input.keys_pressed.contains(&KeyCode::M)
+                && !input.keys_down.iter().any(|key| matches!(key, KeyCode::LeftControl | KeyCode::RightControl
+                    | KeyCode::LeftShift | KeyCode::RightShift | KeyCode::LeftAlt | KeyCode::RightAlt)) {
                 world.minimap.toggle();
                 true
             } else {
-                self.desktop.update(input,connection,resources,world.stationary_tile())
+                self.desktop.update(input,connection,resources,world.stationary_tile(),audio,show_stats)
             };
             world.update(dt, input, resources, effects, connection, &mut self.messages, panel_input)?;
         } else if let State::ConfirmDelete(id) = self.state {
@@ -604,15 +603,15 @@ impl Login {
     }
 
     pub fn update(&mut self, dt: f32, input: &FrameInput, resources: &mut Resources,
-                  effects: &mut Effects, audio: &mut Audio) -> bool {
+                  effects: &mut Effects, audio: &mut Audio, show_stats: &mut bool) -> bool {
         let back = if self.login_screen() {
             let layout = LoginLayout::new();
             clicked(input,layout.back)
         } else { self.world.is_none() && clicked(input,roles::Layout::new().back) };
-        if !self.modal() && (input.keys_pressed.contains(&KeyCode::F2) || back) {
+        if !self.modal() && back {
             if self.request_leave(false) { return true; }
         }
-        if let Err(message) = self.tick(dt, input, resources, effects, audio) {
+        if let Err(message) = self.tick(dt, input, resources, effects, audio, show_stats) {
             if matches!(self.state, State::Playing | State::Loading) {
                 let now = get_time();
                 log::warn!("World connection ended: {message}; online {:.1}s, last echo {:.1}s ago, last clock queued {:.1}s ago",
@@ -656,7 +655,7 @@ impl Login {
         self.state == State::Closed
     }
 
-    pub fn draw(&self, ui: &Ui, resources: &Resources) {
+    pub fn draw(&self, ui: &Ui, resources: &Resources, audio: &Audio) {
         if let Some(world) = &self.world {
             if self.battle.active && self.state == State::Playing {
                 self.battle.draw(ui,&self.desktop.skills,&self.desktop.pets);
@@ -665,9 +664,9 @@ impl Login {
             let themed = self.desktop.themed(ui);
             let ui = &themed;
             let name = self.roles.get(self.selected).map_or("", |role| role.name.as_str());
-            world.draw(ui, resources, &self.messages, name);
+            world.draw(ui, resources, &self.messages, name, self.desktop.show_names());
             if !self.messages.modal() && self.state == State::Playing {
-                self.desktop.draw(ui);
+                self.desktop.draw(ui,audio);
             }
             if !self.message.is_empty() { ui.center(&self.message, screen_height() * 0.5, 26, GOLD); }
             return;
@@ -705,7 +704,7 @@ impl Login {
             }
             draw_action(ui,layout.submit,if self.reconnect { "重新登录  Enter" } else { "登录  Enter" },true,21,pending);
             ui.button_sized(layout.register,"创建账号",false,21);
-            ui.button_sized(layout.back,"返回选服  F2",false,21);
+            ui.button_sized(layout.back,"返回选服",false,21);
             return;
         }
         let notice = if self.message.is_empty() { &self.save_warning } else { &self.message };

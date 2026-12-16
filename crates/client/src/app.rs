@@ -9,7 +9,8 @@ use crate::render::Renderer;
 use crate::scene::SceneManager;
 use crate::timing::FrameLimiter;
 
-pub async fn run(config: Config) {
+pub async fn run(mut config: Config) {
+    crate::scene::apply_preferences(&mut config);
     prevent_quit();
     let mut client = Client::default();
     let mut input = FrameInput::new();
@@ -43,18 +44,12 @@ pub async fn run(config: Config) {
                     break;
                 }
             }
-            Some(Action::ToggleStats) => {
-                if !scenes.text_focus() {
-                    renderer.toggle_stats();
-                    log::debug!("Toggled performance overlay");
-                }
-            }
             None => {}
         }
 
         let delta = get_frame_time();
         client.update(Duration::from_secs_f32(delta));
-        scenes.update(delta, &input);
+        scenes.update(delta, &input, &mut renderer.show_stats);
         if scenes.saved_for_quit() {
             client.stop();
             break;

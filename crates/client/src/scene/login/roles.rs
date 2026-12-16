@@ -58,7 +58,7 @@ impl Layout {
     }
 
     pub fn cancel_delete(&self, input: &FrameInput) -> bool {
-        clicked(input,self.enter) || input.keys_pressed.contains(&KeyCode::F2)
+        clicked(input,self.enter)
             || input.keys_pressed.contains(&KeyCode::Escape)
     }
 
@@ -71,7 +71,7 @@ impl Layout {
         if !pending {
             ui.center("按住 Ctrl 并点击确认删除",top+178.0,18,WHITE);
             ui.button_sized(self.confirm,"确认删除",false,17);
-            ui.button_sized(self.enter,"取消  F2",true,17);
+            ui.button_sized(self.enter,"取消",true,17);
         }
         ui.center(message,top+220.0,16,GOLD);
     }
@@ -152,6 +152,6 @@ impl Layout {
             super::draw_action(ui,self.enter,if self.enter.w < 135.0 { "进入世界" } else { "进入世界  Enter" },true,17,pending);
         }
         ui.center(message,top+278.0,17,GOLD);
-        ui.button_sized(self.back,if self.back.w < 120.0 { "返回选服" } else { "返回选服  F2" },false,17);
+        ui.button_sized(self.back,"返回选服",false,17);
     }
 }

@@ -47,7 +47,7 @@ impl Picker {
         let key = |k| input.keys_pressed.contains(&k);
         let count = self.entries.len();
         let layout = Layout::new(count);
-        if key(KeyCode::F2) || key(KeyCode::Escape) || clicked(input,layout.back()) {
+        if key(KeyCode::Escape) || clicked(input,layout.back()) {
             return Some(Scene::Title { elapsed: 0.0 });
         }
         if count == 0 { return None; }
@@ -76,7 +76,7 @@ impl Picker {
         let count = self.entries.len();
         let layout = Layout::new(count);
         ui.center("选择服务器",layout.first.y-60.0,36,WHITE);
-        ui.button(layout.back(),"返回标题   F2",false);
+        ui.button(layout.back(),"返回标题",false);
         if count == 0 {
             ui.center("暂无服务器",layout.first.y+24.0,20,GOLD);
             return;

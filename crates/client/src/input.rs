@@ -20,7 +20,6 @@ impl ButtonState {
 
 pub enum Action {
     Quit,
-    ToggleStats,
 }
 
 #[derive(Default)]
@@ -67,8 +66,6 @@ impl FrameInput {
     pub fn action(&self, modal: bool) -> Option<Action> {
         if self.close_requested || (!modal && self.keys_pressed.contains(&KeyCode::Escape)) {
             Some(Action::Quit)
-        } else if self.keys_pressed.contains(&KeyCode::F3) {
-            Some(Action::ToggleStats)
         } else {
             None
         }

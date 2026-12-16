@@ -101,7 +101,7 @@ impl Form {
         ui.center(pending.unwrap_or(&self.message),p.rect(0.0,390.0,0.0,0.0).y,p.font_size(17),GOLD);
         if pending.is_none() {
             button(p.rect(52.0,410.0,200.0,42.0),"创建角色",true);
-            button(Self::back(),"返回形象  F2",false);
+            button(Self::back(),"返回形象",false);
         }
     }
 }

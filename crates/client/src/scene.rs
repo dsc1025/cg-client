@@ -5,6 +5,7 @@ mod browser;
 mod grid;
 mod bag;
 mod desktop;
+pub(crate) use desktop::apply_preferences;
 mod messages;
 mod pets;
 mod skills;
@@ -69,26 +70,19 @@ impl SceneManager {
         self.quit_after_save && matches!(self.current, Scene::Servers)
     }
 
-    pub fn text_focus(&self) -> bool {
-        matches!(&self.current, Scene::Login(form) if form.text_focus())
-    }
-
     pub fn modal(&self) -> bool {
         self.transition.active() || matches!(self.current, Scene::Servers) ||
             matches!(&self.current, Scene::Login(form) if form.modal() || form.in_world())
     }
 
-    pub fn update(&mut self, delta: f32, input: &FrameInput) {
+    pub fn update(&mut self, delta: f32, input: &FrameInput, show_stats: &mut bool) {
         let previous = self.current.screen();
         let idle = FrameInput::default();
         let input = if self.transition.active() { &idle } else { input };
         if matches!(&self.current, Scene::Login(form) if !form.saving()) {
             self.quit_after_save = false;
         }
-        if input.keys_pressed.contains(&KeyCode::M) && !self.transition.active() && !matches!(&self.current, Scene::Login(form) if form.editing() || form.modal()) {
-            self.audio.toggle_mute();
-        }
-        if let Some(next) = self.current.update(delta, input, &mut self.resources, &mut self.effects, &mut self.audio, &mut self.servers) {
+        if let Some(next) = self.current.update(delta, input, &mut self.resources, &mut self.effects, &mut self.audio, &mut self.servers, show_stats) {
             self.current.exit();
             self.effects.pending.clear();
             if matches!(&self.current, Scene::Audio(_)) {
@@ -121,9 +115,6 @@ impl SceneManager {
 
     pub fn draw(&mut self) {
         self.transition.draw(|| self.current.draw(&self.resources, &self.audio, &self.ui, &self.servers));
-        if self.audio.config.muted {
-            crate::ui::aligned_text("Muted [M]", screen_width() - 112.0, 28.0, 22.0, GOLD);
-        }
     }
 
     pub fn shutdown(mut self) {
@@ -174,7 +165,7 @@ impl Scene {
     }
 
     fn update(&mut self, delta: f32, input: &FrameInput, resources: &mut Resources,
-              effects: &mut assets::Effects, audio: &mut Audio, servers: &mut servers::Picker) -> Option<Self> {
+              effects: &mut assets::Effects, audio: &mut Audio, servers: &mut servers::Picker, show_stats: &mut bool) -> Option<Self> {
         let pressed = &input.keys_pressed;
         match self {
             Self::Title { elapsed } => {
@@ -204,7 +195,7 @@ impl Scene {
             }
             Self::Servers => return servers.update(input),
             Self::Login(form) => {
-                if form.update(delta, input, resources, effects, audio) {
+                if form.update(delta, input, resources, effects, audio, show_stats) {
                     return Some(Self::Servers);
                 }
             }
@@ -273,7 +264,7 @@ impl Scene {
                 ui.center("Enter  -  选择服务器",center+46.0,24,Color::new(0.5,0.85,1.0,alpha*reveal(0.92,0.46)));
             }
             Self::Servers => servers.draw(ui),
-            Self::Login(form) => form.draw(ui, resources),
+            Self::Login(form) => form.draw(ui, resources, audio),
             Self::Grid(grid) => grid.draw(),
             Self::Browser(browser) => browser.draw(resources),
             Self::Animation(viewer) => viewer.draw(resources),

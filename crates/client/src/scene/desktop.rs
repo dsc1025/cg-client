@@ -1,7 +1,7 @@
 use cg_core::{coords::Tile,resources::Resources};
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
-use crate::{input::FrameInput,network::Connection,ui::{Skin,Ui,WindowFrame,clicked}};
+use crate::{audio::{Audio,Channel},input::FrameInput,network::Connection,ui::{Skin,Ui,WindowFrame,clicked}};
 use super::{bag::Bag,pets::Pets,skills::Skills,status::Status,menu_slot};
 
 #[derive(Clone,Copy,PartialEq,Eq)]
@@ -9,14 +9,32 @@ enum Panel { Status, Skills, Bag, Pets }
 
 const PANELS: [Panel;4] = [Panel::Status,Panel::Skills,Panel::Bag,Panel::Pets];
 const LABELS: [&str;4] = ["状态","技能","物品","宠物"];
-const KEYS: [KeyCode;4] = [KeyCode::W,KeyCode::E,KeyCode::R,KeyCode::A];
+const KEYS: [KeyCode;4] = [KeyCode::C,KeyCode::K,KeyCode::B,KeyCode::P];
 
 #[derive(Default,Deserialize,Serialize)]
 #[serde(default)]
 struct Preferences {
     warm: bool,
+    hide_names: bool,
+    show_stats: Option<bool>,
+    muted: Option<bool>,
+    music_volume: Option<u8>,
     skin: Skin,
     positions: Vec<[f32;2]>,
+}
+
+impl Preferences {
+    fn load() -> Self {
+        std::fs::read_to_string("client-ui.toml").ok()
+            .and_then(|s| toml::from_str(&s).ok()).unwrap_or_default()
+    }
+}
+
+pub(crate) fn apply_preferences(config: &mut crate::config::Config) {
+    let prefs = Preferences::load();
+    if let Some(value) = prefs.show_stats { config.show_stats = value; }
+    if let Some(value) = prefs.muted { config.audio.muted = value; }
+    if let Some(value) = prefs.music_volume { config.audio.music_volume = value.min(100); }
 }
 
 #[derive(Default)]
@@ -37,8 +55,7 @@ pub(super) struct Desktop {
 
 impl Desktop {
     pub fn new() -> Self {
-        let prefs = std::fs::read_to_string("client-ui.toml").ok()
-            .and_then(|s| toml::from_str(&s).ok()).unwrap_or_default();
+        let prefs = Preferences::load();
         let mut d = Self { prefs, ..Self::default() };
         for (i,id) in PANELS.into_iter().enumerate() {
             if let Some([x,y]) = d.prefs.positions.get(i).copied() {
@@ -112,12 +129,21 @@ impl Desktop {
         self.front(id);
     }
 
+    pub fn show_names(&self) -> bool { !self.prefs.hide_names }
+
     fn settings_rect(&self) -> Rect {
-        self.frame.place(Rect::new((screen_width()-406.0)*0.5,(screen_height()-250.0)*0.5,406.0,250.0))
+        let bottom = Self::option(Rect::new(0.0,0.0,406.0,0.0),6);
+        let height = bottom.y + bottom.h + 20.0 + if self.note.is_empty() { 0.0 } else { 26.0 };
+        self.frame.place(Rect::new((screen_width()-406.0)*0.5,(screen_height()-height)*0.5,406.0,height))
     }
 
     fn option(p: Rect,i: usize) -> Rect {
         Rect::new(p.x+20.0,p.y+64.0+42.0*i as f32,p.w-40.0,34.0)
+    }
+
+    fn volume_button(p: Rect, plus: bool) -> Rect {
+        let row = Self::option(p,4);
+        Rect::new(row.x+row.w-if plus { 42.0 } else { 94.0 },row.y,42.0,row.h)
     }
 
     fn save(&mut self) {
@@ -131,7 +157,7 @@ impl Desktop {
         }.into();
     }
 
-    fn settings_input(&mut self, input: &FrameInput) {
+    fn settings_input(&mut self, input: &FrameInput, audio: &mut Audio, show_stats: &mut bool) {
         let p = self.settings_rect();
         if self.frame.drag(input,p,1.0) { return; }
         if clicked(input,WindowFrame::close(p,1.0)) || input.keys_pressed.contains(&KeyCode::Escape) {
@@ -140,30 +166,38 @@ impl Desktop {
         }
         if clicked(input,Self::option(p,0)) {
             self.prefs.warm ^= true;
-            self.save();
         } else if clicked(input,Self::option(p,1)) {
-            self.close_all();
-            self.logout = true;
+            self.prefs.hide_names ^= true;
         } else if clicked(input,Self::option(p,2)) {
-            self.close_all();
-            self.quit = true;
+            *show_stats ^= true;
+            self.prefs.show_stats = Some(*show_stats);
+        } else if clicked(input,Self::option(p,3)) {
+            audio.toggle_mute();
+            self.prefs.muted = Some(audio.config.muted);
+        } else if clicked(input,Self::volume_button(p,false)) || clicked(input,Self::volume_button(p,true)) {
+            audio.adjust(Channel::Music,if clicked(input,Self::volume_button(p,true)) { 5 } else { -5 });
+            self.prefs.music_volume = Some(audio.volume(Channel::Music));
+        } else {
+            if clicked(input,Self::option(p,5)) {
+                self.close_all();
+                self.logout = true;
+            } else if clicked(input,Self::option(p,6)) {
+                self.close_all();
+                self.quit = true;
+            }
+            return;
         }
+        self.save();
     }
 
     pub fn update(&mut self,input:&FrameInput,connection:&Connection,resources:&mut Resources,
-                  tile:Option<Tile>) -> bool {
+                  tile:Option<Tile>,audio:&mut Audio,show_stats:&mut bool) -> bool {
         let key = |k| input.keys_pressed.contains(&k);
         let down = |k| input.keys_down.contains(&k);
         let ctrl = down(KeyCode::LeftControl) || down(KeyCode::RightControl);
         let shift = down(KeyCode::LeftShift) || down(KeyCode::RightShift);
-        if key(KeyCode::F12) && shift { self.close_all(); return true; }
-        if key(KeyCode::F12) && ctrl {
-            for id in PANELS { *self.window(id) = WindowFrame::default(); }
-            self.frame = WindowFrame::default();
-            self.save();
-            return true;
-        }
-        if self.settings { self.settings_input(input); return true; }
+        self.prefs.show_stats.get_or_insert(*show_stats);
+        if self.settings { self.settings_input(input,audio,show_stats); return true; }
         if self.bag.open { self.bag.prepare(resources); }
         if self.bag.editing_gold() {
             self.bag.update(input,connection,tile,self.status.gold());
@@ -176,7 +210,7 @@ impl Desktop {
         let hit = self.hit(input.position);
         if !captured {
             if key(KeyCode::Enter) && !input.left.pressed && !input.right.pressed { return false; }
-            if ctrl {
+            if !ctrl && !shift && !down(KeyCode::LeftAlt) && !down(KeyCode::RightAlt) {
                 for (i,k) in KEYS.into_iter().enumerate() {
                     if key(k) {
                         self.held = Some(k);
@@ -227,7 +261,7 @@ impl Desktop {
         themed
     }
 
-    pub fn draw(&self, ui: &Ui) {
+    pub fn draw(&self, ui: &Ui, audio: &Audio) {
         let mut ui = ui.clone();
         self.status.hud(&ui);
         let hit = self.hit(mouse_position());
@@ -255,10 +289,18 @@ impl Desktop {
             let p = self.settings_rect();
             self.frame.draw(&ui,p,1.0,"系统设置",0.0);
             ui.checkbox(Self::option(p,0),"暖色主题",self.prefs.warm);
-            ui.button(Self::option(p,1),"登出游戏",false);
-            ui.button(Self::option(p,2),"退出游戏",false);
-            ui.label(&self.note,p.x+20.0,p.y+204.0,17,GOLD);
-            ui.label("Ctrl+F12 复位    Shift+F12 全部关闭",p.x+20.0,p.y+230.0,16,LIGHTGRAY);
+            ui.checkbox(Self::option(p,1),"显示角色名称",self.show_names());
+            ui.checkbox(Self::option(p,2),"显示性能信息",self.prefs.show_stats.unwrap_or_default());
+            ui.checkbox(Self::option(p,3),"游戏静音",audio.config.muted);
+            let row = Self::option(p,4);
+            ui.label(&format!("音乐音量   {}%",audio.volume(Channel::Music)),row.x+10.0,row.y+23.0,18,WHITE);
+            ui.button(Self::volume_button(p,false),"-",false);
+            ui.button(Self::volume_button(p,true),"+",false);
+            ui.button(Self::option(p,5),"登出游戏",false);
+            ui.button(Self::option(p,6),"退出游戏",false);
+            if !self.note.is_empty() {
+                ui.label(&self.note,p.x+20.0,p.y+p.h-20.0,17,GOLD);
+            }
         } else if !self.bag.editing_gold() && !self.bag.dragging() && !is_mouse_button_down(MouseButton::Left) {
             match hit {
                 Some(Panel::Bag) => self.bag.tooltip(&ui),
