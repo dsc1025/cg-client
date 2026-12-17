@@ -30,7 +30,7 @@ pub struct View {
 
 impl Gear {
     pub fn layout(&self) -> PanelLayout {
-        let mut p = PanelLayout::centered(282.0,386.0);
+        let mut p = PanelLayout::centered(282.0,CONTENT_TOP+3.0*72.0+66.0+PADDING);
         p.bounds = self.frame.place(p.bounds);
         p
     }
@@ -219,7 +219,6 @@ impl Bag {
         if pet && g.owner == 0 { return; }
         let s = p.scale;
         let font = |n| p.font_size(n);
-        let origin = p.rect(16.0,CONTENT_TOP+18.0,0.0,0.0);
         let stage = p.rect(90.0,CONTENT_TOP+72.0,102.0,134.0);
         draw_ellipse(stage.x+stage.w*0.5,stage.y+stage.h,39.0*s,8.0*s,0.0,Color::new(0.0,0.0,0.0,0.4));
         if let Some(model) = &g.preview { model.draw_in(stage); }
@@ -254,7 +253,8 @@ impl Bag {
             draw_rectangle_lines(r.x,r.y,r.w,r.h,2.0*s,SKYBLUE);
             return;
         }
-        let hint = if g.notice.is_empty() { "点击部位选择装备" } else { &g.notice };
-        ui.label(hint,origin.x+4.0*s,origin.y+238.0*s,font(15),GOLD);
+        if !g.notice.is_empty() {
+            ui.label(&g.notice,p.bounds.x+PADDING*s,p.bounds.y+(CONTENT_TOP+256.0)*s,font(15),GOLD);
+        }
     }
 }
