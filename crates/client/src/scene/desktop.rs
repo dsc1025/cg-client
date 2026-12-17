@@ -10,7 +10,7 @@ enum Panel { Status, Skills, Bag, Pets, Gear }
 const PANELS: [Panel;5] = [Panel::Status,Panel::Skills,Panel::Bag,Panel::Pets,Panel::Gear];
 const MENU: [(Panel,&str);5] = [(Panel::Status,"状态"),(Panel::Skills,"技能"),(Panel::Gear,"装备"),
     (Panel::Bag,"物品"),(Panel::Pets,"宠物")];
-const KEYS: [KeyCode;4] = [KeyCode::C,KeyCode::K,KeyCode::B,KeyCode::P];
+const KEYS: [KeyCode;5] = [KeyCode::C,KeyCode::K,KeyCode::B,KeyCode::P,KeyCode::V];
 
 #[derive(Default,Deserialize,Serialize)]
 #[serde(default)]
