@@ -8,7 +8,7 @@ use super::{bag::Bag,pets::Pets,skills::Skills,status::Status,menu_slot};
 enum Panel { Status, Skills, Bag, Pets, Gear }
 
 const PANELS: [Panel;5] = [Panel::Status,Panel::Skills,Panel::Bag,Panel::Pets,Panel::Gear];
-const MENU: [(Panel,&str);5] = [(Panel::Status,"状态"),(Panel::Gear,"装备"),(Panel::Skills,"技能"),
+const MENU: [(Panel,&str);5] = [(Panel::Status,"状态"),(Panel::Skills,"技能"),(Panel::Gear,"装备"),
     (Panel::Bag,"物品"),(Panel::Pets,"宠物")];
 const KEYS: [KeyCode;4] = [KeyCode::C,KeyCode::K,KeyCode::B,KeyCode::P];
 
@@ -98,7 +98,6 @@ impl Desktop {
     }
 
     fn close(&mut self, id: Panel) {
-        if id == Panel::Pets && self.bag.gear.pet_page() { self.close(Panel::Gear); }
         self.window(id).grab = None;
         match id {
             Panel::Status => self.status.hide(),
@@ -121,7 +120,7 @@ impl Desktop {
     pub fn editing(&self) -> bool { self.settings || self.bag.editing_gold() || self.status.editing() }
 
     fn toggle(&mut self, id: Panel) {
-        if self.order.last() == Some(&id) && !(id == Panel::Gear && self.bag.gear.pet_page()) {
+        if self.order.last() == Some(&id) {
             self.close(id);
             return;
         }
@@ -129,7 +128,7 @@ impl Desktop {
             Panel::Status => self.status.open = true,
             Panel::Skills => self.skills.open = true,
             Panel::Bag => self.bag.open = true,
-            Panel::Gear => self.bag.gear.show(0),
+            Panel::Gear => self.bag.gear.open = true,
             Panel::Pets => self.pets.open = true,
         }
         self.front(id);
@@ -204,11 +203,9 @@ impl Desktop {
         let shift = down(KeyCode::LeftShift) || down(KeyCode::RightShift);
         self.prefs.show_stats.get_or_insert(*show_stats);
         if self.settings { self.settings_input(input,audio,show_stats); return true; }
-        if self.bag.gear.pet_page() && self.pets.equipment_info(self.pets.selected_slot()).is_none() {
-            self.close(Panel::Gear);
-        }
-        if self.bag.open || self.bag.gear.open { self.bag.prepare(resources); }
-        if self.bag.gear.open { self.bag.gear.prepare(resources,player_image,&self.pets); }
+        if self.bag.open || self.bag.gear.open || self.pets.equipping() { self.bag.prepare(resources); }
+        if self.bag.gear.open { self.bag.gear.view.prepare(resources,0,player_image); }
+        self.pets.prepare_gear(&mut self.bag,resources);
         if self.status.editing() {
             self.status.update(input,connection);
             if !self.status.open { self.close(Panel::Status); }
@@ -221,7 +218,7 @@ impl Desktop {
         }
         let top = self.order.last().copied();
         let moving = top.is_some_and(|id| self.window(id).grab.is_some());
-        let captured = self.bag.dragging() || self.bag.gear.dragging() || moving;
+        let captured = self.bag.dragging() || moving;
         let hit = self.hit(input.position);
         if !captured {
             if key(KeyCode::Enter) && !input.left.pressed && !input.right.pressed { return false; }
@@ -259,26 +256,15 @@ impl Desktop {
             }
         }
         let Some(id) = self.order.last().copied() else { return ctrl };
-        if id == Panel::Pets {
-            if let Some(index) = self.pets.equipment_request(input) {
-                self.bag.gear.show(index+1);
-                self.front(Panel::Gear);
-                return true;
-            }
-        }
-        let pet_equipment = id == Panel::Gear && self.bag.gear.pet_page();
         let (used,open) = match id {
             Panel::Status => (self.status.update(input,connection),self.status.open),
             Panel::Skills => (self.skills.update(input,connection,&self.bag,tile.is_some(),self.status.mp()),self.skills.open),
             Panel::Bag => (self.bag.update(input,connection,tile,self.status.gold()),self.bag.open),
-            Panel::Gear => (self.bag.update_gear(input,connection,&mut self.pets),self.bag.gear.open),
-            Panel::Pets => (self.pets.update(input,connection,tile),self.pets.open),
+            Panel::Gear => (self.bag.update_gear(input,connection),self.bag.gear.open),
+            Panel::Pets => (self.pets.update(input,connection,tile,&mut self.bag,resources),self.pets.open),
         };
         if moving && input.left.released { self.save(); }
-        if !open {
-            self.close(id);
-            if pet_equipment && self.pets.open { self.front(Panel::Pets); }
-        }
+        if !open { self.close(id); }
         used || captured || hit.is_some() || ctrl
     }
 
@@ -294,7 +280,7 @@ impl Desktop {
         let hit = self.hit(mouse_position());
         ui.interactive = hit.is_none() && !self.settings;
         for (i,(id,label)) in MENU.into_iter().enumerate() {
-            let active = self.order.contains(&id) && !(id == Panel::Gear && self.bag.gear.pet_page());
+            let active = self.order.contains(&id);
             ui.button_sized(menu_slot(i),label,active,18);
         }
         for (i,label) in ["名片","图鉴"].iter().enumerate() {
@@ -309,8 +295,8 @@ impl Desktop {
                 Panel::Status => self.status.draw(&ui),
                 Panel::Skills => self.skills.draw(&ui,&self.bag,self.status.mp()),
                 Panel::Bag => self.bag.draw(&ui,self.status.gold()),
-                Panel::Gear => self.bag.draw_gear(&ui,&self.pets),
-                Panel::Pets => self.pets.draw(&ui),
+                Panel::Gear => self.bag.draw_gear(&ui),
+                Panel::Pets => self.pets.draw(&ui,&self.bag),
             }
         }
         ui.interactive = true;
@@ -333,9 +319,9 @@ impl Desktop {
         } else if !self.bag.editing_gold() && !self.bag.dragging() && !is_mouse_button_down(MouseButton::Left) {
             match hit {
                 Some(Panel::Bag) => self.bag.tooltip(&ui),
-                Some(Panel::Gear) => self.bag.gear_tooltip(&ui),
+                Some(Panel::Gear) => self.bag.gear_tooltip(&ui,&self.bag.gear.layout(),false),
                 Some(Panel::Skills) => self.skills.tooltip(&ui),
-                Some(Panel::Pets) => self.pets.tooltip(&ui),
+                Some(Panel::Pets) => self.pets.tooltip(&ui,&self.bag),
                 _ => {}
             }
         }

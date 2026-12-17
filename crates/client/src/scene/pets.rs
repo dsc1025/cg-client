@@ -1,4 +1,6 @@
-use cg_core::coords::Tile;
+use cg_core::{coords::Tile, resources::Resources};
+use super::bag::Bag;
+use crate::ui::PanelLayout;
 use macroquad::prelude::*;
 use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, clicked}};
@@ -50,33 +52,40 @@ pub struct Pets {
     abandoning: bool,
     detailed: bool,
     show_skills: bool,
+    show_gear: bool,
 }
 
 const STATES: [&str;4] = ["休息","待命","出战","放出"];
 
 fn panel() -> Rect {
-    let w = (screen_width()-20.0).clamp(600.0,740.0);
+    let w = (screen_width()-20.0).clamp(580.0,600.0);
     Rect::new((screen_width()-w)*0.5,(screen_height()-438.0)*0.5,w,438.0)
 }
 fn row(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING,p.y+CONTENT_TOP+i as f32*58.0,190.0,50.0) }
 fn state(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING+i as f32*92.0,p.y+p.h-PADDING-38.0,84.0,38.0) }
 fn abandon(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-102.0,state(p,0).y,102.0,38.0) }
 fn details(p: Rect) -> Rect { Rect::new(p.x+p.w-150.0,p.y+5.0,96.0,34.0) }
-fn skills(p: Rect) -> Rect { Rect::new(details(p).x-84.0,p.y+5.0,76.0,34.0) }
-fn equipment(p: Rect) -> Rect { Rect::new(skills(p).x-84.0,p.y+5.0,76.0,34.0) }
+fn equipment(p: Rect) -> Rect { Rect::new(details(p).x-84.0,p.y+5.0,76.0,34.0) }
+fn skills(p: Rect) -> Rect { Rect::new(equipment(p).x-84.0,p.y+5.0,76.0,34.0) }
 
 impl Pets {
-    pub(super) fn equipment_request(&self, input: &FrameInput) -> Option<usize> {
-        (!self.abandoning && self.slots[self.selected].is_some() && clicked(input,equipment(self.bounds())))
-            .then_some(self.selected)
+    pub(super) fn equipping(&self) -> bool {
+        self.open && self.show_gear && self.slots[self.selected].is_some()
     }
 
-    pub(super) fn select_equipment(&mut self, index: usize) {
-        self.selected = index;
-        self.notice.clear();
+    pub(super) fn prepare_gear(&self, bag: &mut Bag, resources: &mut Resources) {
+        if self.equipping() {
+            if let Some((_,image)) = self.equipment_info(self.selected) {
+                bag.pet_gear.prepare(resources,self.selected+1,image);
+            }
+        }
     }
 
-    pub(super) fn selected_slot(&self) -> usize { self.selected }
+    fn gear_layout(&self) -> PanelLayout {
+        let p = self.bounds();
+        let x = p.x+PADDING+210.0;
+        PanelLayout { bounds: Rect::new(x+(p.w-210.0-2.0*PADDING-282.0)*0.5,p.y,282.0,350.0),scale:1.0 }
+    }
 
     pub(super) fn equipment_info(&self, index: usize) -> Option<(&str,u32)> {
         let pet = self.slots.get(index)?.as_ref()?;
@@ -150,10 +159,11 @@ impl Pets {
 
     pub(super) fn hide(&mut self) {
         self.open = false;
+        self.show_gear = false;
         self.abandoning = false;
     }
 
-    pub fn update(&mut self, input: &FrameInput, connection: &Connection, tile: Option<Tile>) -> bool {
+    pub fn update(&mut self, input: &FrameInput, connection: &Connection, tile: Option<Tile>, bag: &mut Bag, resources: &mut Resources) -> bool {
         let p = self.frame.place(panel());
         if self.abandoning {
             if clicked(input,WindowFrame::close(p,1.0)) {
@@ -169,12 +179,23 @@ impl Pets {
             }
             return true;
         }
+        if clicked(input,equipment(p)) && self.slots[self.selected].is_some() {
+            self.show_gear = !self.show_gear;
+            self.show_skills = false;
+            self.detailed = false;
+            bag.pet_gear.reset();
+            self.prepare_gear(bag,resources);
+            return true;
+        }
+        if self.show_gear && input.keys_pressed.contains(&KeyCode::Escape) && bag.pet_gear.cancel() { return true; }
         if !(input.left.pressed && (skills(p).contains(input.position.into()) || details(p).contains(input.position.into())))
             && self.frame.drag(input,p,1.0) { return true; }
         if clicked(input,skills(p)) {
+            self.show_gear = false;
             self.show_skills = !self.show_skills;
             self.detailed = false;
         } else if clicked(input,details(p)) {
+            self.show_gear = false;
             self.detailed = !self.detailed;
             self.show_skills = false;
         }
@@ -190,8 +211,13 @@ impl Pets {
         if let Some(i) = crate::ui::list_selection(input,5,|i| row(p,i)) {
             if self.slots[i].is_some() {
                 self.selected = i;
+                self.prepare_gear(bag,resources);
                 self.notice.clear();
             }
+        }
+        if self.equipping() {
+            bag.update_slots(input,connection,&self.gear_layout(),true);
+            return p.contains(input.position.into());
         }
         let Some(pet) = &self.slots[self.selected] else { return p.contains(input.position.into()) };
         if clicked(input,abandon(p)) {
@@ -221,7 +247,8 @@ impl Pets {
         p.contains(input.position.into())
     }
 
-    pub(super) fn tooltip(&self, ui: &Ui) {
+    pub(super) fn tooltip(&self, ui: &Ui, bag: &Bag) {
+        if self.equipping() { bag.gear_tooltip(ui,&self.gear_layout(),true); return; }
         let Some(pet) = &self.slots[self.selected] else { return };
         if self.detailed && !self.show_skills { return; }
         let p = self.bounds();
@@ -239,7 +266,7 @@ impl Pets {
         }
     }
 
-    pub fn draw(&self, ui: &Ui) {
+    pub fn draw(&self, ui: &Ui, bag: &Bag) {
         if !self.open { return; }
         let p = self.frame.place(panel());
         self.frame.draw(ui,p,1.0,"宠物状态",284.0);
@@ -256,9 +283,13 @@ impl Pets {
             return;
         };
         let v = &pet.values;
-        if !self.abandoning { ui.button(equipment(p),"装备",false); }
+        if !self.abandoning { ui.button(equipment(p),"装备",self.show_gear); }
         let x = p.x+PADDING+210.0;
         ui.button(details(p),if self.detailed { "概况" } else { "详细" },false);
+        if self.show_gear {
+            bag.draw_slots(ui,&self.gear_layout(),true);
+            return;
+        }
         if self.abandoning {
             ui.button_sized(state(p,0),"确认放弃",true,17);
             let name: String = pet.label().chars().take(8).collect();

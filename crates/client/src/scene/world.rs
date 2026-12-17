@@ -43,9 +43,13 @@ impl RolePreview {
     }
 
     pub fn new(resources: &Resources, image: u32) -> Option<Self> {
+        Self::facing(resources,image,4)
+    }
+
+    pub fn facing(resources: &Resources, image: u32, direction: u16) -> Option<Self> {
         let mut actor = online::actor(resources,image)?;
         let clips = &actor.animation.clips;
-        actor.clip = clips.iter().position(|c| c.action == 0 && c.direction == 4)
+        actor.clip = clips.iter().position(|c| c.action == 0 && c.direction == direction)
             .or_else(|| clips.iter().position(|c| c.action == 0))?;
         if clips[actor.clip].frames.is_empty() { return None; }
         Some(Self { actor, textures: Textures::default() })

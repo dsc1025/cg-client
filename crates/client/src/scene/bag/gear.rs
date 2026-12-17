@@ -9,228 +9,252 @@ const PET: [(&str,usize,usize);5] = [
     ("晶石",1,0),("防具",0,1),("项圈",2,1),("饰品1",0,0),("饰品2",2,0),
 ];
 
+const PAGE: usize = 5;
+
 #[derive(Default)]
 pub struct Gear {
     pub frame: WindowFrame,
     pub open: bool,
+    pub view: View,
+}
+
+#[derive(Default)]
+pub struct View {
     owner: usize,
     selected: Option<usize>,
-    drag: Option<usize>,
+    offset: usize,
     preview: Option<RolePreview>,
     image: u32,
     notice: String,
 }
 
-fn tab(p: &PanelLayout, i: usize) -> Rect {
-    p.rect(if i < 3 { 12.0 } else { 322.0 },CONTENT_TOP+(i%3) as f32*78.0,56.0,68.0)
-}
-
 impl Gear {
     pub fn layout(&self) -> PanelLayout {
-        let mut p = PanelLayout::centered(if self.owner == 0 { 610.0 } else { 710.0 },414.0);
+        let mut p = PanelLayout::centered(282.0,386.0);
         p.bounds = self.frame.place(p.bounds);
         p
     }
 
-    pub fn pet_page(&self) -> bool { self.open && self.owner != 0 }
+    pub fn hide(&mut self) {
+        self.open = false;
+        self.view.reset();
+    }
+}
 
-    pub fn show(&mut self, owner: usize) {
-        self.reset();
-        self.open = true;
-        self.owner = owner;
-        self.image = 0;
-        self.preview = None;
+impl View {
+    pub fn reset(&mut self) {
+        self.selected = None;
+        self.offset = 0;
+        self.notice.clear();
     }
 
-    fn bag_x(&self) -> f32 { if self.owner == 0 { 298.0 } else { 398.0 } }
+    pub fn cancel(&mut self) -> bool {
+        let active = self.selected.is_some();
+        self.reset();
+        active
+    }
+
+    pub fn prepare(&mut self, resources: &mut Resources, owner: usize, image: u32) {
+        if self.image != image || self.owner != owner {
+            self.reset();
+            self.image = image;
+            self.owner = owner;
+            self.preview = RolePreview::facing(resources,image,5);
+            if let Some(model) = &mut self.preview { model.update(resources,0.0); }
+        }
+    }
 
     fn slots(&self) -> &'static [(&'static str,usize,usize)] {
         if self.owner == 0 { &HUMAN } else { &PET }
     }
 
-    fn cell(&self, p: &PanelLayout, i: usize) -> Option<Rect> {
-        if i >= FIRST {
-            let n = i-FIRST;
-            return Some(p.rect(self.bag_x()+(n%5) as f32*59.0,CONTENT_TOP+(n/5) as f32*59.0,56.0,56.0));
-        }
-        let &(_,x,y) = self.slots().get(i)?;
-        let left = if self.owner == 0 { 20.0 } else { 76.0 };
-        Some(p.rect(left+x as f32*86.0,CONTENT_TOP+y as f32*76.0,66.0,66.0))
+    fn cell(&self, p: &PanelLayout, i: usize) -> Rect {
+        let (_,x,y) = self.slots()[i];
+        p.rect(20.0+x as f32*88.0,CONTENT_TOP+y as f32*72.0,66.0,66.0)
     }
 
     fn hit(&self, p: &PanelLayout, pos: (f32,f32)) -> Option<usize> {
-        (0..END).find(|&i| self.cell(p,i).is_some_and(|r| r.contains(pos.into())))
+        (0..self.slots().len()).find(|&i| self.cell(p,i).contains(pos.into()))
     }
+}
 
-    pub fn dragging(&self) -> bool { self.drag.is_some() }
+struct Dropdown {
+    bounds: Rect,
+    track: Rect,
+    row_height: f32,
+    options: Vec<Option<usize>>,
+}
 
-    fn reset(&mut self) {
-        self.selected = None;
-        self.drag = None;
-        self.notice.clear();
-    }
-
-    pub fn hide(&mut self) {
-        self.open = false;
-        self.reset();
-    }
-
-    pub(super) fn changed(&mut self, owner: usize, slot: usize) {
-        if (owner == self.owner || slot >= FIRST) && self.selected == Some(slot) { self.reset(); }
-    }
-
-    pub fn prepare(&mut self, resources: &mut Resources, player: u32, pets: &Pets) {
-        if self.pet_page() && self.owner != pets.selected_slot()+1 { self.show(pets.selected_slot()+1); }
-        let image = if self.owner == 0 { player }
-            else { pets.equipment_info(self.owner-1).map_or(0,|(_,id)| id) };
-        if self.image != image {
-            self.image = image;
-            self.preview = RolePreview::new(resources,image);
-        }
-        if let Some(model) = &mut self.preview { model.update(resources,get_frame_time()); }
+impl Dropdown {
+    fn row(&self, index: usize) -> Rect {
+        Rect::new(self.bounds.x,self.bounds.y+index as f32*self.row_height,
+            self.bounds.w-self.track.w,self.row_height)
     }
 }
 
 impl Bag {
+    fn dropdown(&self, g: &View, p: &PanelLayout, slot: usize) -> Dropdown {
+        let mut options = Vec::new();
+        if self.equipped(g.owner,slot).is_some() { options.push(None); }
+        options.extend(self.candidates(g.owner,slot).into_iter().map(Some));
+        let cell = g.cell(p,slot);
+        let s = p.scale;
+        let row_height = 26.0*s;
+        let h = options.len().clamp(1,PAGE) as f32*row_height;
+        let w = 218.0*s;
+        let x = (cell.x+cell.w*0.5-w*0.5).clamp(p.bounds.x+8.0*s,p.bounds.x+p.bounds.w-w-8.0*s);
+        let below = cell.y+cell.h+3.0*s;
+        let y = if below+h <= p.bounds.y+p.bounds.h-4.0*s { below } else { cell.y-h-3.0*s };
+        let bar = if options.len() > PAGE { 10.0*s } else { 0.0 };
+        Dropdown { bounds: Rect::new(x,y,w,h), track: Rect::new(x+w-bar,y,bar,h), row_height, options }
+    }
+
     pub(in crate::scene) fn sync_pets(&mut self, pets: &Pets) {
         for (i,slots) in self.pet_slots.iter_mut().enumerate() {
             if pets.equipment_info(i).is_none() {
                 *slots = Default::default();
-                if self.gear.owner == i+1 { self.gear.reset(); }
+                if self.pet_gear.owner == i+1 { self.pet_gear.reset(); }
             }
         }
     }
 
-    fn gear_item(&self, i: usize) -> Option<&Item> {
-        if i >= FIRST || self.gear.owner == 0 { self.slots[i].as_ref() }
-        else { self.pet_slots[self.gear.owner-1].get(i)?.as_ref() }
+    pub(super) fn gear_changed(&mut self, owner: usize, slot: usize) {
+        if slot >= FIRST || owner == 0 { self.gear.view.reset(); }
+        if slot >= FIRST || self.pet_gear.owner == owner { self.pet_gear.reset(); }
     }
 
-    fn gear_target(&self, slot: usize) -> Option<usize> {
-        if slot < FIRST { return (FIRST..END).find(|&i| self.slots[i].is_none()); }
-        if self.gear.owner == 0 { return self.equip_target(slot); }
-        let kind = self.gear_item(slot)?.kind;
-        match kind {
-            56 => Some(0),
-            58 | 59 => Some(1),
-            60 => Some(2),
-            57 | 61 => (3..=4).find(|&i| self.gear_item(i).is_some_and(|v| v.kind == kind))
-                .or_else(|| (3..=4).find(|&i| self.gear_item(i).is_none())).or(Some(3)),
-            _ => None,
-        }
+    fn view(&self, pet: bool) -> &View {
+        if pet { &self.pet_gear } else { &self.gear.view }
     }
 
-    fn gear_move(&mut self, connection: &Connection, from: usize, to: usize) {
-        let owner = self.gear.owner;
-        if from >= FIRST && to < FIRST {
-            let target = self.gear_target(from);
-            let pair = if owner == 0 { 5 } else { 3 };
-            if target != Some(to) && !target.is_some_and(|i| {
-                (i == pair || i == pair+1) && (to == pair || to == pair+1)
-                    || owner == 0 && matches!(i,2|3) && matches!(to,2|3)
-            }) {
-                self.gear.notice = "该物品不适用于此部位".into();
-                return;
+    fn equipped(&self, owner: usize, slot: usize) -> Option<&Item> {
+        if owner == 0 { self.slots[slot].as_ref() }
+        else { self.pet_slots[owner-1][slot].as_ref() }
+    }
+
+    fn candidates(&self, owner: usize, slot: usize) -> Vec<usize> {
+        (FIRST..END).filter(|&i| self.slots[i].as_ref().is_some_and(|item| {
+            if owner == 0 {
+                item.equipment() == Some(match slot { 3 => 2, 6 => 5, _ => slot })
+            } else {
+                matches!((slot,item.kind),(0,56) | (1,58 | 59) | (2,60) | (3 | 4,57 | 61))
             }
-        }
-        if owner == 0 || (from >= FIRST && to >= FIRST) {
-            self.move_item(connection,from,to);
-            self.gear.notice = std::mem::take(&mut self.notice);
-        } else if from < FIRST && to < FIRST {
-            self.gear.notice = "请先卸下宠物装备".into();
-        } else {
-            let who = |i| if i < FIRST { owner } else { 0 };
-            let line = format!("Cpa {} {} {} {}",who(from),number(from as i32),who(to),number(to as i32));
-            self.gear.notice = connection.send(line).err().unwrap_or_default();
-        }
+        })).collect()
     }
 
-    pub(in crate::scene) fn update_gear(&mut self, input: &FrameInput, connection: &Connection, pets: &mut Pets) -> bool {
+    pub(in crate::scene) fn update_gear(&mut self, input: &FrameInput, connection: &Connection) -> bool {
         let p = self.gear.layout();
         if self.gear.frame.drag(input,p.bounds,p.scale) { return true; }
-        if clicked(input,WindowFrame::close(p.bounds,p.scale)) || input.keys_pressed.contains(&KeyCode::Escape) {
+        if clicked(input,WindowFrame::close(p.bounds,p.scale)) ||
+            (input.keys_pressed.contains(&KeyCode::Escape) && !self.gear.view.cancel()) {
             self.gear.hide();
             return true;
         }
-        for i in 0..6 {
-            if self.gear.pet_page() && clicked(input,tab(&p,i)) {
-                if i == 0 { self.gear.hide(); }
-                else if pets.equipment_info(i-1).is_some() {
-                    pets.select_equipment(i-1);
-                    self.gear.show(i);
-                }
-                return true;
-            }
-        }
-        let hit = self.gear.hit(&p,input.position);
-        if input.left.released {
-            if let (Some(from),Some(to)) = (self.gear.drag.take(),hit) {
-                if from != to { self.gear_move(connection,from,to); }
-            }
-        } else if !input.left.down { self.gear.drag = None; }
-        if input.left.pressed || input.right.pressed {
-            if let Some(i) = hit {
-                self.gear.reset();
-                if self.gear_item(i).is_some() {
-                    self.gear.selected = Some(i);
-                    if input.left.pressed { self.gear.drag = Some(i); }
-                    else if let Some(to) = self.gear_target(i) { self.gear_move(connection,i,to); }
-                    else {
-                        self.gear.notice = if i < FIRST { "背包已满" } else { "当前对象无法装备该物品" }.into();
-                    }
-                }
-            }
-        }
-        self.gear.dragging() || p.bounds.contains(input.position.into())
+        self.update_slots(input,connection,&p,false);
+        p.bounds.contains(input.position.into()) || input.keys_pressed.contains(&KeyCode::Escape)
     }
 
-    pub(in crate::scene) fn gear_tooltip(&self, ui: &Ui) {
-        if let Some(item) = self.gear.hit(&self.gear.layout(),mouse_position()).and_then(|i| self.gear_item(i)) {
-            ui.tooltip(&item.name,&format!("等级 {}   数量 {}\n{}",item.level,item.count,item.detail));
+    pub(in crate::scene) fn update_slots(&mut self, input: &FrameInput, connection: &Connection, p: &PanelLayout, pet: bool) {
+        let g = self.view(pet);
+        let owner = g.owner;
+        if pet && owner == 0 { return; }
+        let selected = g.selected;
+        let hit = g.hit(p,input.position);
+        let menu = selected.map(|i| self.dropdown(g,p,i));
+        let empty = (FIRST..END).find(|&i| self.slots[i].is_none());
+        let g = if pet { &mut self.pet_gear } else { &mut self.gear.view };
+        let (Some(slot),Some(menu)) = (selected,menu) else {
+            if input.left.pressed {
+                g.reset();
+                g.selected = hit;
+            }
+            return;
+        };
+        if input.right.pressed { g.reset(); return; }
+        if !menu.bounds.contains(input.position.into()) {
+            if input.left.pressed {
+                g.reset();
+                g.selected = hit.filter(|&i| i != slot);
+            }
+            return;
         }
+        let last = menu.options.len().saturating_sub(PAGE);
+        g.offset = crate::ui::scroll_to(input,menu.track,last).unwrap_or_else(||
+            g.offset.saturating_add_signed(crate::ui::page_step(input,0)).min(last));
+        let Some(row) = (0..PAGE).find(|&i| clicked(input,menu.row(i))) else { return };
+        let Some(&option) = menu.options.get(g.offset+row) else { g.reset(); return };
+        let (from,to) = if let Some(from) = option {
+            (from,slot)
+        } else {
+            let Some(to) = empty else {
+                g.reset();
+                g.notice = "背包已满，无法解除装备".into();
+                return;
+            };
+            (slot,to)
+        };
+        let line = if pet {
+            let who = |i| if i < FIRST { owner } else { 0 };
+            format!("Cpa {} {} {} {}",who(from),number(from as i32),who(to),number(to as i32))
+        } else { format!("yi {} {} -1",number(from as i32),number(to as i32)) };
+        g.reset();
+        if let Err(e) = connection.send(line) { g.notice = e; }
     }
 
-    pub(in crate::scene) fn draw_gear(&self, ui: &Ui, pets: &Pets) {
-        let g = &self.gear;
-        let p = g.layout();
+    pub(in crate::scene) fn gear_tooltip(&self, ui: &Ui, p: &PanelLayout, pet: bool) {
+        let g = self.view(pet);
+        if g.selected.is_some() { return; }
+        let item = g.hit(p,mouse_position()).and_then(|i| self.equipped(g.owner,i));
+        if let Some(item) = item { ui.tooltip(&item.name,&format!("等级 {}\n{}",item.level,item.detail)); }
+    }
+
+    pub(in crate::scene) fn draw_gear(&self, ui: &Ui) {
+        let p = self.gear.layout();
+        self.gear.frame.draw(ui,p.bounds,p.scale,"人物装备",0.0);
+        self.draw_slots(ui,&p,false);
+    }
+
+    pub(in crate::scene) fn draw_slots(&self, ui: &Ui, p: &PanelLayout, pet: bool) {
+        let g = self.view(pet);
+        if pet && g.owner == 0 { return; }
         let s = p.scale;
         let font = |n| p.font_size(n);
-        let title = if g.owner == 0 { "人物装备".to_owned() }
-            else { format!("宠物装备    {}",pets.equipment_info(g.owner-1).map_or("",|v| v.0)) };
-        g.frame.draw(ui,p.bounds,s,&title,0.0);
-        for i in 0..if g.pet_page() { 6 } else { 0 } {
-            let label = if i == 0 { "返回".into() } else if pets.equipment_info(i-1).is_some() {
-                format!("宠{i}")
-            } else { format!("空{i}") };
-            ui.button_sized(tab(&p,i),&label,g.owner == i,font(16));
-        }
-        let stage = p.rect(if g.pet_page() { 146.0 } else { 90.0 },CONTENT_TOP+76.0,98.0,142.0);
+        let origin = p.rect(16.0,CONTENT_TOP+18.0,0.0,0.0);
+        let stage = p.rect(90.0,CONTENT_TOP+72.0,102.0,134.0);
         draw_ellipse(stage.x+stage.w*0.5,stage.y+stage.h,39.0*s,8.0*s,0.0,Color::new(0.0,0.0,0.0,0.4));
         if let Some(model) = &g.preview { model.draw_in(stage); }
-        let hover = if ui.interactive { g.hit(&p,mouse_position()) } else { None };
-        let target = g.selected.and_then(|i| self.gear_target(i));
-        for i in 0..END {
-            let Some(r) = g.cell(&p,i) else { continue };
-            let border = if g.selected == Some(i) { GOLD } else if hover == Some(i) || target == Some(i) { SKYBLUE } else { DARKGRAY };
+        let hover = if ui.interactive { g.hit(p,mouse_position()) } else { None };
+        for (i,&(label,_,_)) in g.slots().iter().enumerate() {
+            let r = g.cell(p,i);
             draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(8,15,24,215));
-            draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*s,border);
-            if let Some(item) = self.gear_item(i) {
-                self.draw_item(ui,item,r,&p);
-            } else if i < FIRST {
-                let text = g.slots()[i].0;
-                ui.label(text,r.x+(r.w-ui.width(text,font(16)))*0.5,r.y+39.0*s,font(16),LIGHTGRAY);
-            }
+            draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*s,if g.selected == Some(i) { GOLD } else if g.selected.is_none() && hover == Some(i) { SKYBLUE } else { DARKGRAY });
+            if let Some(item) = self.equipped(g.owner,i) { self.draw_item(ui,item,r,p); }
+            else { ui.label(label,r.x+(r.w-ui.width(label,font(16)))*0.5,r.y+39.0*s,font(16),LIGHTGRAY); }
         }
-        let x = p.bounds.x+g.bag_x()*s;
-        let y = p.bounds.y+330.0*s;
-        ui.label("右键穿脱，拖动指定装备位置",x,y,font(17),LIGHTGRAY);
-        if let Some(item) = g.selected.and_then(|i| self.gear_item(i)) {
-            ui.label(&item.name.chars().take(15).collect::<String>(),x,y+27.0*s,font(17),GOLD);
-            if g.dragging() && hover != g.selected {
-                let (mx,my) = mouse_position();
-                self.draw_item(ui,item,Rect::new(mx,my,56.0*s,56.0*s),&p);
+        if let Some(slot) = g.selected {
+            let menu = self.dropdown(g,p,slot);
+            let r = menu.bounds;
+            draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(15,27,39,255));
+            for (i,&option) in menu.options.iter().skip(g.offset).take(PAGE).enumerate() {
+                let row = menu.row(i);
+                if ui.interactive && row.contains(mouse_position().into()) {
+                    draw_rectangle(row.x,row.y,row.w,row.h,Color::from_rgba(43,84,118,255));
+                }
+                let label = match option {
+                    None => "解除装备",
+                    Some(index) => self.slots[index].as_ref().map_or("",|item| item.name.as_str()),
+                };
+                let mut size = font(16);
+                while size > font(11) && ui.width(label,size) > row.w-16.0*s { size -= 1; }
+                ui.label(label,row.x+8.0*s,row.y+row.h*0.5+size as f32/3.0,size,
+                    if option.is_none() { GOLD } else { WHITE });
             }
+            if menu.options.is_empty() { ui.label("没有匹配的装备",r.x+8.0*s,r.y+18.0*s,font(16),GRAY); }
+            ui.scrollbar(menu.track,g.offset,PAGE,menu.options.len());
+            draw_rectangle_lines(r.x,r.y,r.w,r.h,2.0*s,SKYBLUE);
+            return;
         }
-        ui.label(&g.notice,x,y+54.0*s,font(16),GOLD);
+        let hint = if g.notice.is_empty() { "点击部位选择装备" } else { &g.notice };
+        ui.label(hint,origin.x+4.0*s,origin.y+238.0*s,font(15),GOLD);
     }
 }
