@@ -289,6 +289,7 @@ impl Desktop {
         self.bag.draw_quick(&ui);
         for &id in &self.order {
             ui.interactive = !self.settings && hit == Some(id);
+            let _text = ui.text_layer();
             match id {
                 Panel::Status => self.status.draw(&ui),
                 Panel::Skills => self.skills.draw(&ui,&self.bag,self.status.mp()),
@@ -298,6 +299,7 @@ impl Desktop {
             }
         }
         ui.interactive = true;
+        let _text = ui.text_layer();
         if self.settings {
             let p = self.settings_rect();
             self.frame.draw(&ui,p,1.0,"系统设置",0.0);

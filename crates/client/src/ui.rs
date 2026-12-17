@@ -1,6 +1,8 @@
 use macroquad::prelude::*;
 use macroquad::miniquad::window;
 use crate::input::FrameInput;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn text_origin(x: f32, y: f32) -> Vec2 {
     let scale = window::dpi_scale();
@@ -164,8 +166,26 @@ impl Skin {
 
 fn rgba([r,g,b,a]: [u8;4]) -> Color { Color::from_rgba(r,g,b,a) }
 
+#[derive(Default)]
+struct WindowText {
+    active: bool,
+    text: String,
+    runs: Vec<(std::ops::Range<usize>, Vec2, u16, Color)>,
+    glyphs: Vec<char>,
+}
+
+pub(crate) struct TextLayer<'a>(&'a Ui);
+
+impl Drop for TextLayer<'_> {
+    fn drop(&mut self) {
+        self.0.flush_text();
+        self.0.window.borrow_mut().active = false;
+    }
+}
+
 #[derive(Clone)]
 pub struct Ui {
+    window: Rc<RefCell<WindowText>>,
     font: Option<Font>,
     pub(super) skin: Skin,
     pub(super) interactive: bool,
@@ -173,6 +193,12 @@ pub struct Ui {
 }
 
 impl Ui {
+    pub(crate) fn font_stats(&self) -> [Option<macroquad::text::FontAtlasStats>; 2] {
+        let main = self.font.as_ref().map(Font::atlas_stats)
+            .unwrap_or_else(|| macroquad::text::get_default_font().atlas_stats());
+        [Some(main), self.title_font.as_ref().map(Font::atlas_stats)]
+    }
+
     pub fn new(path: Option<&std::path::Path>) -> Self {
         let mut font = path.into_iter().chain([
             std::path::Path::new("C:/Windows/Fonts/msyh.ttc"),
@@ -197,6 +223,7 @@ impl Ui {
         }
         measure_text("CROSSGATE", title_font.as_ref().or(font.as_ref()), 52, 1.0);
         for (size, text) in [
+            (18, "状态装备技能物品宠物名片图鉴系统"),
             (18, "记住密码服务器 0123456789 /"),
             (21, "返回标题选服服务器账号密码创建重新登录 Enter 0123456789"),
             (24, "Enter  -  选择服务器"),
@@ -204,7 +231,7 @@ impl Ui {
         ] {
             measure_text(text, font.as_ref(), size, 1.0);
         }
-        Self { font, title_font, skin: Skin::default(), interactive: true }
+        Self { font, title_font, skin: Skin::default(), interactive: true, window: Default::default() }
     }
 
     pub fn title(&self, text: &str, y: f32, size: u16, color: Color) {
@@ -220,8 +247,49 @@ impl Ui {
         measure_text(text, self.font.as_ref(), size, 1.0).width
     }
 
+    pub(crate) fn text_layer(&self) -> TextLayer<'_> {
+        self.window.borrow_mut().active = true;
+        TextLayer(self)
+    }
+
+    pub(crate) fn flush_text(&self) {
+        let mut layer = self.window.borrow_mut();
+        for (range, p, size, color) in &layer.runs {
+            draw_text_ex(&layer.text[range.clone()], p.x, p.y, TextParams {
+                font: self.font.as_ref(), font_size: *size, color: *color, ..Default::default()
+            });
+        }
+        layer.runs.clear();
+        layer.text.clear();
+    }
+
     pub fn label(&self, text: &str, x: f32, y: f32, size: u16, color: Color) {
+        if text.is_empty() { return; }
+        if self.window.borrow().active {
+            if let Some(font) = &self.font {
+                let mut layer = self.window.borrow_mut();
+                layer.glyphs.clear();
+                layer.glyphs.extend(text.chars());
+                font.populate_font_cache(&layer.glyphs, (size as f32 * window::dpi_scale()).ceil() as u16);
+            } else {
+                self.width(text, size);
+            }
+        }
+        self.measured_label(text, x, y, size, color);
+    }
+
+    pub(crate) fn measured_label(&self, text: &str, x: f32, y: f32, size: u16, mut color: Color) {
+        if text.is_empty() { return; }
         let p = text_origin(x, y);
+        let mut layer = self.window.borrow_mut();
+        if layer.active {
+            if color == LIGHTGRAY { color = Color::from_rgba(236,239,242,255); }
+            color.a = 1.0;
+            let start = layer.text.len();
+            layer.text.push_str(text);
+            layer.runs.push((start..start+text.len(), p, size, color));
+            return;
+        }
         draw_text_ex(text, p.x, p.y, TextParams {
             font: self.font.as_ref(), font_size: size, color, ..Default::default()
         });
@@ -231,8 +299,11 @@ impl Ui {
         if text.is_empty() { return; }
         let width = self.width(text,16);
         let x = center-width*0.5;
-        if highlight { draw_rectangle(x-5.0,y-16.0,width+10.0,21.0,Color::from_rgba(8,16,24,210)); }
-        self.label(text, x, y, 16, color);
+        if highlight {
+            self.flush_text();
+            draw_rectangle(x-5.0,y-16.0,width+10.0,21.0,Color::from_rgba(8,16,24,210));
+        }
+        self.measured_label(text, x, y, 16, color);
     }
 
     pub fn spans(&self, x: f32, y: f32, size: u16, parts: &[(&str,Color)]) {
@@ -309,7 +380,7 @@ impl Ui {
     }
 
     pub fn center(&self, text: &str, y: f32, size: u16, color: Color) {
-        self.label(text, (screen_width() - self.width(text, size)) * 0.5, y, size, color);
+        self.measured_label(text, (screen_width() - self.width(text, size)) * 0.5, y, size, color);
     }
 
     pub fn button(&self, rect: Rect, text: &str, active: bool) {
@@ -321,7 +392,7 @@ impl Ui {
         let color = rgba(if active { self.skin.active } else if hover { self.skin.hover } else { self.skin.button });
         draw_rectangle(rect.x, rect.y, rect.w, rect.h, color);
         if hover { draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0, SKYBLUE); }
-        self.label(text, rect.x + (rect.w - self.width(text, size)) * 0.5,
+        self.measured_label(text, rect.x + (rect.w - self.width(text, size)) * 0.5,
             rect.y + rect.h * 0.5 + size as f32 / 3.0, size, WHITE);
     }
 }

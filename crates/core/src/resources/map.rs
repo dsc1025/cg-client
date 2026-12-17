@@ -2,12 +2,35 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::coords::Tile;
 use super::Resources;
 
 pub type Warps = HashMap<(u32, Tile), (u32, Tile)>;
 pub(super) type TileIndex = HashMap<u32, Picture>;
+
+#[derive(Default)]
+pub struct MapLoadStats {
+    pub index_wait: Duration,
+    pub index_read: Duration,
+    pub index_build: Duration,
+    pub index_files: usize,
+    pub cut_lookup: Duration,
+    pub map_read: Duration,
+    pub header: Duration,
+    pub cut_read: Duration,
+    pub cells: Duration,
+    pub picture_lookups: usize,
+    pub empty: Duration,
+}
+
+fn timed<T>(elapsed: &mut Duration, f: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = f();
+    *elapsed += start.elapsed();
+    result
+}
 
 pub fn read_warps(path: &Path) -> io::Result<Warps> {
     let bytes = fs::read(path)?;
@@ -85,19 +108,30 @@ fn dword(b: &[u8], i: usize) -> u32 {
 
 impl Resources {
     pub fn load_map(&mut self, index: usize) -> io::Result<Map> {
-        self.ensure_tiles()?;
+        self.load_map_timed(index, &mut MapLoadStats::default())
+    }
+
+    pub fn load_map_timed(&mut self, index: usize, stats: &mut MapLoadStats) -> io::Result<Map> {
+        self.ensure_tiles_timed(stats)?;
         let map = self.maps.get(index).ok_or_else(|| io::Error::other("No map data"))?;
-        map.read(self.tiles.as_ref().unwrap())
+        let data = map.data(stats)?;
+        map.decode(&data, self.tiles.as_ref().unwrap(), stats)
     }
 
     pub fn load_cached_map(&mut self, path: &Path, id: u32, width: i32, height: i32) -> io::Result<Map> {
-        self.ensure_tiles()?;
-        let file = MapFile { id, path: path.to_owned(), cut: self.map_cut(id) };
-        let data = file.data()?;
-        if !data.starts_with(b"MAP\x01") || dword(&data, 12) != width as u32 || dword(&data, 16) != height as u32 {
+        self.load_cached_map_timed(path, id, width, height, &mut MapLoadStats::default())
+    }
+
+    pub fn load_cached_map_timed(&mut self, path: &Path, id: u32, width: i32, height: i32,
+                                 stats: &mut MapLoadStats) -> io::Result<Map> {
+        self.ensure_tiles_timed(stats)?;
+        let cut = timed(&mut stats.cut_lookup, || self.map_cut(id));
+        let file = MapFile { id, path: path.to_owned(), cut };
+        let data = file.data(stats)?;
+        if !timed(&mut stats.header, || data.starts_with(b"MAP\x01") && dword(&data, 12) == width as u32 && dword(&data, 16) == height as u32) {
             return Err(io::Error::other("Map cache header mismatch"));
         }
-        file.decode(&data, self.tiles.as_ref().unwrap())
+        file.decode(&data, self.tiles.as_ref().unwrap(), stats)
     }
 
     fn map_cut(&self, id: u32) -> Option<PathBuf> {
@@ -107,8 +141,14 @@ impl Resources {
     }
 
     pub fn empty_map(&self, id: u32, width: i32, height: i32) -> Map {
-        let cuts = self.map_cut(id).and_then(|path| fs::read(path).ok()).filter(|b| valid_cut(b));
-        Map { id, width, height, cells: vec![Cell::default(); width as usize * height as usize],
+        self.empty_map_timed(id, width, height, &mut MapLoadStats::default())
+    }
+
+    pub fn empty_map_timed(&self, id: u32, width: i32, height: i32, stats: &mut MapLoadStats) -> Map {
+        let cut = timed(&mut stats.cut_lookup, || self.map_cut(id));
+        let cuts = timed(&mut stats.cut_read, || cut.and_then(|path| fs::read(path).ok()).filter(|b| valid_cut(b)));
+        let cells = timed(&mut stats.empty, || vec![Cell::default(); width as usize * height as usize]);
+        Map { id, width, height, cells,
             pictures: HashMap::new(), margin: (32.0, 24.0), cuts }
     }
 
@@ -118,17 +158,70 @@ impl Resources {
     }
 
     fn ensure_tiles(&mut self) -> io::Result<()> {
+        if self.tiles.is_some() { return Ok(()); }
+        self.ensure_tiles_timed(&mut MapLoadStats::default())
+    }
+
+    pub fn preload_tiles(&mut self) -> io::Result<()> {
+        if self.tiles.is_some() || self.tile_worker.is_some() || self.packs.is_empty() { return Ok(()); }
+        let build = self.tile_builder();
+        self.tile_worker = Some(std::thread::Builder::new().name("tile-index".into()).spawn(move || {
+            let mut stats = MapLoadStats::default();
+            (build(&mut stats), stats)
+        })?);
+        Ok(())
+    }
+
+    pub fn poll_tile_preload(&mut self) -> Option<io::Result<MapLoadStats>> {
+        if self.tile_worker.as_ref().is_some_and(|worker| worker.is_finished()) {
+            self.finish_tile_preload();
+        }
+        self.tile_report.take()
+    }
+
+    fn finish_tile_preload(&mut self) -> Duration {
+        let Some(worker) = self.tile_worker.take() else { return Duration::ZERO };
+        let start = Instant::now();
+        let result = worker.join();
+        let wait = start.elapsed();
+        self.tile_report = Some(match result {
+            Ok((Ok(tiles), mut stats)) => {
+                self.tiles = Some(tiles);
+                stats.index_wait = wait;
+                Ok(stats)
+            }
+            Ok((Err(error), _)) => Err(error),
+            Err(_) => Err(io::Error::other("Graphic index worker panicked")),
+        });
+        wait
+    }
+
+    fn ensure_tiles_timed(&mut self, stats: &mut MapLoadStats) -> io::Result<()> {
+        if self.tiles.is_some() { return Ok(()); }
+        stats.index_wait += self.finish_tile_preload();
         if self.tiles.is_none() {
+            self.tiles = Some(self.tile_builder()(stats)?);
+        }
+        Ok(())
+    }
+
+    fn tile_builder(&self) -> impl FnOnce(&mut MapLoadStats) -> io::Result<TileIndex> + Send + 'static + use<> {
+        let sources: Vec<_> = self.packs.iter().map(|p| (p.index.clone(), p.name.clone())).collect();
+        let serials = self.palette_serials.clone();
+        move |stats| {
+            let start = Instant::now();
+            let before = stats.index_read;
             let mut tiles = TileIndex::new();
-            let palettes: std::collections::HashSet<_> = self.palette_serials.iter().copied().collect();
-            let priorities: Vec<_> = self.packs.iter().map(|source| {
-                let family = super::pack_family(&source.name);
+            let palettes: std::collections::HashSet<_> = serials.into_iter().collect();
+            let priorities: Vec<_> = sources.iter().map(|(_, name)| {
+                let family = super::pack_family(name);
                 ["GraphicInfo", "GraphicInfoEx", "GraphicInfoV2", "GraphicInfoV3",
                  "GraphicInfo_PUK2", "GraphicInfo_PUK3", "GraphicInfo_Joy",
                  "GraphicInfo_Joy_EX", "GraphicInfo_Joy_CH1"].iter().position(|&s| s == family)
             }).collect();
-            for (pack, source) in self.packs.iter().enumerate() {
-                let bytes = fs::read(&source.index)?;
+            for (pack, (path, _)) in sources.iter().enumerate() {
+                let bytes = timed(&mut stats.index_read, || fs::read(path))?;
+                stats.index_files += 1;
                 for (row, entry) in bytes.chunks_exact(40).enumerate() {
                     let serial = dword(entry, 36);
                     if serial == 0 || !(1..=4096).contains(&dword(entry, 20))
@@ -156,9 +249,9 @@ impl Resources {
                     }).or_insert(picture);
                 }
             }
-            self.tiles = Some(tiles);
+            stats.index_build += start.elapsed().saturating_sub(stats.index_read - before);
+            Ok(tiles)
         }
-        Ok(())
     }
 
     pub fn apply_region(&mut self, map: &mut Map, origin: Tile, width: usize, layers: &[Vec<u16>; 3]) -> io::Result<bool> {
@@ -170,7 +263,7 @@ impl Resources {
             return Err(io::Error::other("Invalid region"));
         }
         let region = build(map.id, width as u32, (n / width) as u32, self.tiles.as_ref().unwrap(), map.cuts.take(),
-            |i| (layers[0][i], layers[1][i], 0xc000 | (layers[2].get(i).copied().unwrap_or(0) & 0x01ff)));
+            &mut 0, |i| (layers[0][i], layers[1][i], 0xc000 | (layers[2].get(i).copied().unwrap_or(0) & 0x01ff)));
         map.cuts = region.cuts;
         map.pictures.extend(region.pictures);
         map.margin.0 = map.margin.0.max(region.margin.0);
@@ -187,40 +280,43 @@ impl Resources {
 }
 
 impl MapFile {
-    fn read(&self, tiles: &TileIndex) -> io::Result<Map> {
-        self.decode(&self.data()?, tiles)
+    fn data(&self, stats: &mut MapLoadStats) -> io::Result<Vec<u8>> {
+        let data = timed(&mut stats.map_read, || {
+            if fs::metadata(&self.path)?.len() > 24_000_020 {
+                return Err(io::Error::other("Oversized map file"));
+            }
+            fs::read(&self.path)
+        })?;
+        timed(&mut stats.header, || Self::validate(&data))?;
+        Ok(data)
     }
 
-    fn data(&self) -> io::Result<Vec<u8>> {
-        if fs::metadata(&self.path)?.len() > 24_000_020 {
-            return Err(io::Error::other("Oversized map file"));
-        }
-        let data = fs::read(&self.path)?;
+    fn validate(data: &[u8]) -> io::Result<()> {
         if data.len() < 20 || !data.starts_with(b"MAP") {
             return Err(io::Error::other("Invalid MAP header"));
         }
-        let width = dword(&data, 12);
-        let height = dword(&data, 16);
+        let width = dword(data, 12);
+        let height = dword(data, 16);
         let area = u64::from(width) * u64::from(height);
         if !(1..=4_000_000).contains(&area) || data.len() != 20 + 6 * area as usize {
             return Err(io::Error::other("Incomplete or oversized map"));
         }
-        Ok(data)
+        Ok(())
     }
 
-    fn decode(&self, data: &[u8], tiles: &TileIndex) -> io::Result<Map> {
+    fn decode(&self, data: &[u8], tiles: &TileIndex, stats: &mut MapLoadStats) -> io::Result<Map> {
         let width = dword(data, 12);
         let height = dword(data, 16);
         let n = width as usize * height as usize;
-        let cuts = self.cut.as_ref().map(fs::read).transpose()?;
+        let cuts = timed(&mut stats.cut_read, || self.cut.as_ref().map(fs::read).transpose())?;
         if let Some(bytes) = &cuts {
             if !valid_cut(bytes) {
                 return Err(io::Error::other("Invalid CUT data"));
             }
         }
-        Ok(build(self.id, width, height, tiles, cuts, |i| (
+        Ok(timed(&mut stats.cells, || build(self.id, width, height, tiles, cuts, &mut stats.picture_lookups, |i| (
             word(data, 20 + i * 2), word(data, 20 + (i + n) * 2), word(data, 20 + (i + 2 * n) * 2),
-        )))
+        ))))
     }
 }
 
@@ -229,10 +325,11 @@ fn valid_cut(bytes: &[u8]) -> bool {
 }
 
 fn build(id: u32, width: u32, height: u32, tiles: &TileIndex, cuts: Option<Vec<u8>>,
-         read: impl Fn(usize) -> (u16, u16, u16)) -> Map {
+         lookups: &mut usize, read: impl Fn(usize) -> (u16, u16, u16)) -> Map {
         let n = width as usize * height as usize;
         let mut cells = Vec::with_capacity(n);
         let mut pictures = HashMap::new();
+        let mut passages: [[Option<Box<[u8; 256]>>; 256]; 2] = [const { [const { None }; 256] }; 2];
         let mut margin = (32.0_f32, 24.0_f32);
         for i in 0..n {
             let (ground, object, flag) = read(i);
@@ -241,16 +338,21 @@ fn build(id: u32, width: u32, height: u32, tiles: &TileIndex, cuts: Option<Vec<u
             let mut object_passage = 1;
             for (id, is_object) in [(ground, false), (object, true)] {
                 if id == 0 || (is_object && (200..=265).contains(&id)) { continue; }
-                let Some(pic) = picture(tiles, cuts.as_deref(), id, is_object) else {
-                    if is_object { object_passage = 0; }
-                    continue;
-                };
-                if is_object { object_passage = pic.passage; } else { ground_passage = pic.passage; }
-                if pictures.insert((id, is_object), pic).is_none() {
-                    let (x, y) = (pic.offset.0 as f32, pic.offset.1 as f32);
-                    margin.0 = margin.0.max(x.abs()).max((x + pic.size.0 as f32).abs());
-                    margin.1 = margin.1.max(y.abs()).max((y + pic.size.1 as f32).abs());
+                let [lo, hi] = id.to_le_bytes();
+                let page = passages[is_object as usize][hi as usize].get_or_insert_with(|| Box::new([u8::MAX; 256]));
+                let passage = &mut page[lo as usize];
+                if *passage == u8::MAX {
+                    *lookups += 1;
+                    *passage = 0;
+                    if let Some(pic) = picture(tiles, cuts.as_deref(), id, is_object) {
+                        *passage = pic.passage;
+                        let (x, y) = (pic.offset.0 as f32, pic.offset.1 as f32);
+                        margin.0 = margin.0.max(x.abs()).max((x + pic.size.0 as f32).abs());
+                        margin.1 = margin.1.max(y.abs()).max((y + pic.size.1 as f32).abs());
+                        pictures.insert((id, is_object), pic);
+                    }
                 }
+                if is_object { object_passage = *passage; } else { ground_passage = *passage; }
             }
             let walkable = flag & 0xff00 == 0xc000 && (cuts.is_some() || match object_passage {
                 2 => true,

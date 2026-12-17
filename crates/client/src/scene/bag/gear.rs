@@ -241,6 +241,7 @@ impl Bag {
             else { ui.label(label,r.x+(r.w-ui.width(label,font(16)))*0.5,r.y+39.0*s,font(16),LIGHTGRAY); }
         }
         if let Some(slot) = g.selected {
+            ui.flush_text();
             let menu = self.dropdown(g,p,slot);
             let r = menu.bounds;
             draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(15,27,39,255));

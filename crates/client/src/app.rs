@@ -1,7 +1,7 @@
 use cg_core::{Client, State};
 use cg_core::resources::Resources;
 use macroquad::prelude::{get_frame_time, next_frame, prevent_quit};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::input::{Action, FrameInput};
@@ -19,6 +19,9 @@ pub async fn run(mut config: Config) {
         log::warn!("Cannot index {}: {error}", config.resource_dir.display());
         Resources::default()
     });
+    if let Err(error) = resources.preload_tiles() {
+        log::warn!("Cannot start graphic index preload: {error}");
+    }
     if let Some(path) = &config.warp_file {
         match cg_core::resources::map::read_warps(path) {
             Ok(warps) => resources.warps = warps,
@@ -36,6 +39,9 @@ pub async fn run(mut config: Config) {
     log::debug!("Game loop started");
 
     while client.state() == State::Running {
+        crate::timing::UpdateTrace::begin();
+        let start = Instant::now();
+        let mut step = crate::timing::UpdateTimer::new("input");
         input.poll();
         match input.action(scenes.modal()) {
             Some(Action::Quit) => {
@@ -47,19 +53,31 @@ pub async fn run(mut config: Config) {
             None => {}
         }
 
+        step.next("client");
         let delta = get_frame_time();
         client.update(Duration::from_secs_f32(delta));
+        step.next("scene");
         scenes.update(delta, &input, &mut renderer.show_stats);
         if scenes.saved_for_quit() {
             client.stop();
             break;
         }
+        drop(step);
+        let updated = Instant::now();
+        renderer.record_update(updated - start);
         scenes.play_audio().await;
+        let audio_done = Instant::now();
         scenes.draw();
+        let drawn = Instant::now();
         if !scenes.opening() { renderer.draw_overlay(delta, &scenes); }
+        let overlay_done = Instant::now();
         limiter.wait();
+        let submit = Instant::now();
         next_frame().await;
+        renderer.record_frame([updated-start, audio_done-updated, drawn-audio_done,
+            overlay_done-drawn, submit-overlay_done, submit.elapsed()], &scenes);
     }
+    renderer.log_final_graphics(&scenes);
     scenes.shutdown();
     log::info!("Client stopped after {:.2}s", client.elapsed().as_secs_f64());
 }

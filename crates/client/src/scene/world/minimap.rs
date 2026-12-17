@@ -67,18 +67,22 @@ impl MiniMap {
     }
 
     fn write(&mut self) -> io::Result<()> {
+        let mut step = crate::timing::UpdateTimer::new("explore_lock");
         let Some(path) = &self.path else { return Err(io::ErrorKind::NotFound.into()) };
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
         let lock = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
             .open(dir.join("explored.lock"))?;
         lock.lock()?;
+        step.next("explore_merge");
         merge(path, &mut self.seen)?;
+        step.next("explore_write");
         let temp = path.with_extension("tmp");
         let mut bytes = Vec::with_capacity(self.seen.len()+4);
         bytes.extend_from_slice(b"EXP1");
         bytes.extend_from_slice(&self.seen);
         fs::write(&temp, bytes)?;
+        step.next("explore_rename");
         fs::rename(temp, path)
     }
 
@@ -117,6 +121,7 @@ impl MiniMap {
             self.next_save = get_time()+2.0;
         }
         if !self.open || !self.redraw { return; }
+        let mut step = crate::timing::UpdateTimer::new("minimap_redraw");
         let center = self.center.unwrap_or(pos);
         let radius = (W as i32/2 + H as i32*2/3) / self.zoom / 2 + 2;
         let side = (2*radius+1) as usize;
@@ -139,6 +144,7 @@ impl MiniMap {
         self.pixels.clear();
         self.pixels.extend(self.samples.iter().map(|&i| colors[i as usize]));
         let pixels = self.pixels.as_flattened();
+        step.next("minimap_upload");
         if let Some(texture) = &self.texture {
             texture.update_from_bytes(W as u32,H as u32,pixels);
         } else {
@@ -239,6 +245,7 @@ impl MiniMap {
         }
         let p = self.bounds();
         let pos = walker.tile;
+        let _text = ui.text_layer();
         self.frame.draw(ui,p,1.0,"地图",0.0);
         let coords = format!("{} , {}",pos.x,pos.y);
         ui.label(&coords,p.x+p.w-56.0-ui.width(&coords,16),p.y+28.0,16,Color::from_rgba(211,220,226,255));

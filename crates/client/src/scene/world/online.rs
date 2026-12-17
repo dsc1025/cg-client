@@ -32,7 +32,7 @@ fn player_titles(fields: &[&str]) -> (String,String) {
 }
 
 fn draw_titles(ui: &Ui, (special,own): (&str,&str), x: f32, y: f32) {
-    if y < 39.0 { return; }
+    if y < 21.0 { return; }
     let text;
     let label = if special.is_empty() { own } else if own.is_empty() || own == special { special }
         else {
@@ -106,6 +106,7 @@ pub struct Online {
 
 pub(super) fn actor(resources: &Resources, image: u32) -> Option<Actor> {
     if image == 0 { return None; }
+    let _timer = crate::timing::UpdateTimer::new("animation_load");
     resources.animations.iter().find_map(|archive| {
         let animation = archive.load(archive.find(image)?).ok()?;
         Some(Actor { animation, pack: archive.pack, clip: 0, player: Playback::default(), name_height: None })
@@ -133,6 +134,11 @@ fn packet(op: &str, fields: &[i32]) -> String {
 }
 
 impl Online {
+    pub(in crate::scene) fn inherit(&mut self, previous: &mut Self) {
+        self.minimap.inherit(&previous.minimap);
+        self.level.textures = previous.level.textures.take_for_map();
+    }
+
     pub fn player_image(&self) -> u32 { self.actor.as_ref().map_or(0,|a| a.animation.id) }
 
     pub fn gear_preview(&mut self, resources: &mut Resources) -> Option<GearPreview> {
@@ -151,8 +157,11 @@ impl Online {
         if !(1..=4_000_000).contains(&area) || !(0..width).contains(&x) || !(0..height).contains(&y)
             || floor < 0 || !(0..6).contains(&group) { return Err("地图尺寸或坐标无效".into()); }
         let art = if extended != 0 && source > 0 { source } else { floor } as u32;
+        let mut step = crate::timing::UpdateTimer::new("map_open");
         let (cache, map) = map_cache::MapCache::open(server, &header, resources, art);
+        step.next("minimap_open");
         let minimap = MiniMap::new(&map, map_cache::exploration_path(server,&header,account,role));
+        step.next("world_init");
         let pos = Tile { x, y };
         let mut camera = Camera::default();
         camera.focus(pos.center());
@@ -205,6 +214,7 @@ impl Online {
     }
 
     fn region(&mut self, text: &str, resources: &mut Resources) -> Result<(), String> {
+        let mut step = crate::timing::UpdateTimer::new("region_parse");
         let [group, floor, x, y, right, bottom] = numbers(text)?;
         let map = &mut self.level.map;
         if group != self.group || floor != map.id as i32 { return Ok(()); }
@@ -225,6 +235,7 @@ impl Online {
         if layers[0].len() != n || layers[1].len() != n || parts.next().is_some() {
             return Err("地图图层尺寸不符".into());
         }
+        step.next("region_apply");
         let changed = resources.apply_region(map, Tile { x, y }, (right-x) as usize, &layers).map_err(|e| e.to_string())?;
         if changed { self.minimap.changed(); }
         if let Some(cache) = &mut self.cache {
@@ -437,6 +448,7 @@ impl Online {
     pub fn update(&mut self, dt: f32, input: &FrameInput, resources: &mut Resources,
                   effects: &mut Effects, connection: &Connection, messages: &mut Messages,
                   panel_input: bool) -> Result<(), String> {
+        let mut step = crate::timing::UpdateTimer::new("messages");
         if !self.ready && get_time() > self.deadline { return Err("地图加载超时".into()); }
         if self.warp.is_some_and(|(_, deadline)| get_time() > deadline) {
             self.warp = None;
@@ -447,6 +459,7 @@ impl Online {
         let mut goal = None;
         let consumed = panel_input || messages.update(input, player.tile, exit, connection)
             || self.minimap.input(input, &self.level.map, player.tile, &mut goal);
+        step.next("navigation");
         if let Some(tile) = goal {
             self.cancel_approach();
             let walker = self.level.walker.as_mut().ok_or("缺少玩家坐标")?;
@@ -467,6 +480,7 @@ impl Online {
         if self.sent.is_none() {
             if let Some(id) = self.pending_npc { self.approach_npc(id, connection)?; }
         }
+        step.next("movement");
         let walker = self.level.walker.as_mut().ok_or("缺少玩家坐标")?;
         if let Some(next) = walker.next_tile() {
             if self.sent != Some(next) && get_time() >= self.next_step_at {
@@ -486,7 +500,9 @@ impl Online {
             walker.update_online(dt, WALK_INTERVAL as f32);
         }
         let tile = walker.tile;
+        step.next("minimap");
         if self.ready { self.minimap.update(&self.level.map, tile); }
+        step.next("player");
         let stepped = self.sent == Some(tile);
         if stepped { self.sent = None; }
         if let Some(actor) = &mut self.actor { actor.update(walker, dt, effects); }
@@ -507,10 +523,12 @@ impl Online {
             self.requested = tile;
         }
 
+        step.next("map_prepare");
         self.level.prepare(resources, self.actor.as_ref());
         if let (Some(actor), Some(walker)) = (&mut self.actor, &self.level.walker) {
             cache_name_height(actor, &self.level.textures, walker);
         }
+        step.next("entities");
         for entity in self.entities.values_mut() {
             if entity.walker.destination().is_some() {
                 let elapsed = dt - entity.start_delay;
@@ -530,10 +548,11 @@ impl Online {
                 }
                 let clip = &actor.animation.clips[actor.clip];
                 actor.player.advance(clip, dt.min(0.1), true, |_| {});
-                self.level.textures.prepare_actor(actor.pack, clip, actor.player.index, resources);
+                let key = (actor.pack, clip.frames[actor.player.index].row as u64);
+                self.level.textures.prepare_entity(key, clip.palette, resources);
                 cache_name_height(actor, &self.level.textures, &entity.walker);
             } else if let Some(pic) = entity.picture {
-                self.level.textures.prepare(pic.key, resources);
+                self.level.textures.prepare_entity(pic.key, 0, resources);
             }
         }
         Ok(())
@@ -721,15 +740,13 @@ impl Online {
         clear_background(Color::from_rgba(20, 26, 36, 255));
         self.level.draw(self.actor.as_ref(), false, resources, Some(self));
         let view = self.level.aligned_view();
-        let above = |p: ScreenPoint, height: f32| {
-            let y = p.y - height * self.level.camera.zoom() - 6.0;
-            if y < 18.0 { p.y + 18.0 } else { y }
-        };
+        let above = |p: ScreenPoint, height: f32| p.y - height * self.level.camera.zoom() - 6.0;
+        let names = ui.text_layer();
         if let Some(walker) = self.level.walker.as_ref().filter(|_| show_names) {
             let p = self.level.actor_point(walker.position());
             let height = self.actor.as_ref().and_then(|a| a.name_height).unwrap_or(48.0);
             let y = above(p, height);
-            if y <= screen_height()-42.0 {
+            if y >= 0.0 && y <= screen_height()-42.0 {
                 ui.name_label(player_name, p.x, y, SKYBLUE, false);
                 draw_titles(ui,titles,p.x,y);
             }
@@ -770,19 +787,12 @@ impl Online {
                 &detail
             } else { entity.label() };
             let color = if selected { GOLD } else if hover { SKYBLUE } else { WHITE };
-            if matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc) {
-                ui.name_label(label, x, y, color, selected || hover);
-                if show_names && entity.kind == Kind::Player {
-                    draw_titles(ui,(&entity.titles.0,&entity.titles.1),x,y);
-                }
-            } else {
-                let width = ui.width(label, 16);
-                if selected || hover {
-                    draw_rectangle(x-width*0.5-5.0, y-16.0, width+10.0, 21.0, Color::from_rgba(8, 16, 24, 210));
-                }
-                ui.label(label, x-width*0.5, y, 16, color);
+            ui.name_label(label, x, y, color, selected || hover);
+            if show_names && entity.kind == Kind::Player {
+                draw_titles(ui,(&entity.titles.0,&entity.titles.1),x,y);
             }
         }
+        drop(names);
         let width = ui.width(&self.name, 22) + 30.0;
         let panel = Color::from_rgba(10, 16, 24, 190);
         draw_rectangle((screen_width()-width)*0.5, 8.0, width, 32.0, panel);

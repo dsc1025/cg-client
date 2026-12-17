@@ -1,8 +1,19 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use cg_core::resources::{Resources, map::Map};
+use cg_core::resources::{Resources, map::{Map, MapLoadStats}};
+
+#[derive(Default)]
+struct OpenStats {
+    load: MapLoadStats,
+    source: &'static str,
+    cache: &'static str,
+    lock: Duration,
+    reopen: Duration,
+    lookup: Duration,
+}
 
 fn key(text: &str) -> u64 {
     text.bytes().fold(0xcbf29ce484222325u64, |h,b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3))
@@ -29,6 +40,7 @@ pub(super) struct MapCache {
 
 impl MapCache {
     fn lock(&self) -> io::Result<File> {
+        let _timer = crate::timing::UpdateTimer::new("map_lock");
         let dir = self.path.parent().unwrap();
         fs::create_dir_all(dir)?;
         let lock = OpenOptions::new().create(true).truncate(false).read(true).write(true)
@@ -38,37 +50,83 @@ impl MapCache {
     }
 
     pub fn open(server: &str, header: &[i32; 12], resources: &mut Resources, art: u32) -> (Option<Self>, Map) {
+        let start = Instant::now();
+        let mut stats = OpenStats::default();
+        let result = Self::open_inner(server, header, resources, art, &mut stats);
+        let total = start.elapsed();
+        let m = &stats.load;
+        let measured = stats.lock + stats.reopen + stats.lookup + m.index_wait + m.index_read + m.index_build
+            + m.cut_lookup + m.map_read + m.header + m.cut_read + m.cells + m.empty;
+        crate::timing::UpdateTrace::map_open(format_args!(
+            "group={} floor={} art={art} size={}x{} source={} cache={} pictures={} index_files={} total={} lock={} reopen={} lookup={} index_read={} index_build={} cut_lookup={} map_read={} header={} cut_read={} cells={} empty={} other={} index_wait={} picture_lookups={}",
+            header[0], header[1], header[2], header[3], stats.source, stats.cache, result.1.pictures.len(),
+            m.index_files, total.as_micros(), stats.lock.as_micros(), stats.reopen.as_micros(),
+            stats.lookup.as_micros(), m.index_read.as_micros(), m.index_build.as_micros(),
+            m.cut_lookup.as_micros(), m.map_read.as_micros(), m.header.as_micros(), m.cut_read.as_micros(),
+            m.cells.as_micros(), m.empty.as_micros(), total.saturating_sub(measured).as_micros(),
+            m.index_wait.as_micros(), m.picture_lookups,
+        ));
+        result
+    }
+
+    fn open_inner(server: &str, header: &[i32; 12], resources: &mut Resources, art: u32,
+                  stats: &mut OpenStats) -> (Option<Self>, Map) {
         let [group, floor, width, height, ..] = *header;
         let id = floor as u32;
+        stats.cache = "disabled";
         let mut cache = map_path(server,header).map(|path| Self { path, file: None, missing: false });
         if let Some(c) = &mut cache {
-            let loaded = c.lock().and_then(|_lock| resources.load_cached_map(&c.path, art, width, height));
+            let start = Instant::now();
+            let lock = c.lock();
+            stats.lock = start.elapsed();
+            let loaded = lock.and_then(|_lock| {
+                resources.load_cached_map_timed(&c.path, art, width, height, &mut stats.load)
+            });
             match loaded {
                 Ok(mut map) => {
+                    stats.cache = "hit";
+                    stats.source = "cache";
                     map.id = id;
-                    match OpenOptions::new().write(true).open(&c.path) {
+                    let start = Instant::now();
+                    let file = OpenOptions::new().write(true).open(&c.path);
+                    stats.reopen = start.elapsed();
+                    match file {
                         Ok(file) => c.file = Some(file),
                         Err(e) => {
+                            stats.cache = "read_only";
                             log::warn!("Cannot update map cache {}: {e}", c.path.display());
                             return (None, map);
                         }
                     }
                     return (cache, map);
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => c.missing = true,
-                Err(e) => log::warn!("Ignoring map cache {}: {e}", c.path.display()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    stats.cache = "missing";
+                    c.missing = true;
+                }
+                Err(e) => {
+                    stats.cache = "error";
+                    log::warn!("Ignoring map cache {}: {e}", c.path.display());
+                }
             }
         }
-        let mut map = resources.maps.iter().position(|m| group == 0 && art == id && m.id == id)
-            .and_then(|i| resources.load_map(i).ok())
+        let start = Instant::now();
+        let index = resources.maps.iter().position(|m| group == 0 && art == id && m.id == id);
+        stats.lookup = start.elapsed();
+        stats.source = "local";
+        let mut map = index.and_then(|i| resources.load_map_timed(i, &mut stats.load).ok())
             .filter(|m| m.width == width && m.height == height)
-            .unwrap_or_else(|| resources.empty_map(art, width, height));
+            .unwrap_or_else(|| {
+                stats.source = "empty";
+                resources.empty_map_timed(art, width, height, &mut stats.load)
+            });
         map.id = id;
         (cache, map)
     }
 
     pub fn store(&mut self, map: &Map, rect: [i32; 4], changed: bool) -> io::Result<()> {
         if !changed && self.file.is_some() { return Ok(()); }
+        let _timer = crate::timing::UpdateTimer::new("map_write");
         let _lock = self.lock()?;
         let n = map.cells.len();
         if self.file.is_none() && self.missing && self.path.is_file() {

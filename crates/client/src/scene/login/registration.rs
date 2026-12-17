@@ -151,7 +151,7 @@ impl Registration {
         ui.center(server_name,top-32.0,18,SKYBLUE);
         for (i,r) in layout.registration_fields().into_iter().enumerate() {
             let label = ["账号","密码","确认密码"][i];
-            ui.label(label,r.x-ui.width(label,18)-12.0,r.y+28.0,18,LIGHTGRAY);
+            ui.measured_label(label,r.x-ui.width(label,18)-12.0,r.y+28.0,18,LIGHTGRAY);
             fields[i].draw(ui,r,!self.submitting && i == self.focus,i != 0);
         }
         ui.button_sized(layout.register,"确认创建",true,21);

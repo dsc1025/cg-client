@@ -300,10 +300,12 @@ impl Battle {
         draw_sprites(&Camera::default(),viewport(),sprites);
         let target = self.target.and_then(|i| self.units[i].as_ref()).map(|u|
             format!("{}  Lv.{}   HP {}/{}   MP {}",u.name,u.level,u.hp,u.max_hp,u.mp)).unwrap_or_default();
+        let _text = ui.text_layer();
         ui.center(&format!("第 {} 回合    {target}",self.turn),28.0,20,WHITE);
         let bottom = screen_height();
         if !self.motions.is_empty() { ui.center("回合行动",bottom-42.0,21,GOLD); }
         else if self.finished {
+            ui.flush_text();
             let y = bottom*0.5-130.0;
             draw_rectangle(screen_width()*0.5-200.0,y,400.0,270.0,Color::from_rgba(12,21,35,248));
             ui.center("战斗结束",y+36.0,25,GOLD);

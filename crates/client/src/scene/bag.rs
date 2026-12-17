@@ -8,6 +8,7 @@ use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Pane
 
 const FIRST: usize = 8;
 const END: usize = FIRST + 20;
+const BAG_HINTS: [&str;3] = ["左键查看，拖动整组移动或堆叠","右键使用物品或穿戴装备","在装备窗口选择部位可换装或卸下"];
 
 struct Item {
     id: i32,
@@ -123,6 +124,8 @@ impl BagLayout {
 }
 
 impl Bag {
+    pub(super) fn icon_bytes(&self) -> usize { self.icons.bytes() }
+
     pub fn targets(&self) -> impl Iterator<Item = (i32, &str)> {
         self.slots.iter().enumerate().skip(FIRST)
             .filter_map(|(i, item)| Some((i as i32, item.as_ref()?.name.as_str())))
@@ -541,14 +544,15 @@ impl Bag {
             }
         } else {
             ui.label("选择物品查看详情",x,first_line,font(19),SKYBLUE);
-            ui.label("左键查看，拖动整组移动或堆叠",x,first_line+32.0*s,font(17),LIGHTGRAY);
-            ui.label("右键使用物品或穿戴装备",x,first_line+60.0*s,font(17),LIGHTGRAY);
-            ui.label("在装备窗口选择部位可换装或卸下",x,first_line+88.0*s,font(17),LIGHTGRAY);
+            for (i,text) in BAG_HINTS.into_iter().enumerate() {
+                ui.label(text,x,first_line+(32.0+i as f32*28.0)*s,font(17),LIGHTGRAY);
+            }
         }
         if let Some((slot, start)) = self.drag {
             let mouse = Vec2::from(mouse_position());
             if mouse.distance_squared(start) < 16.0 { return; }
             let Some(item) = &self.slots[slot] else { return };
+            ui.flush_text();
             let center = mouse + vec2(12.0, 12.0)*s;
             if let Some(icon) = item.icon.and_then(|k| self.icons.get(k)) {
                 let size = icon.texture.size();

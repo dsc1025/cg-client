@@ -203,6 +203,7 @@ impl Dialog {
 
     fn draw(&self, ui: &Ui) {
         let p = self.panel();
+        let _text = ui.text_layer();
         self.frame.draw(ui,p,1.0,&self.title,88.0);
         let (rows, count) = self.body_lines();
         if rows.len() > count { ui.label("滚轮翻阅",p.x+p.w-132.0,p.y+29.0,17,LIGHTGRAY); }

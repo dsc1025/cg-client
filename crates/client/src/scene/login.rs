@@ -13,7 +13,7 @@ use roles::Role;
 fn draw_action(ui: &Ui, rect: Rect, label: &str, active: bool, size: u16, pending: bool) {
     if !pending { return ui.button_sized(rect,label,active,size); }
     draw_rectangle(rect.x,rect.y,rect.w,rect.h,DARKGRAY);
-    ui.label(label,rect.x+(rect.w-ui.width(label,size))*0.5,
+    ui.measured_label(label,rect.x+(rect.w-ui.width(label,size))*0.5,
         rect.y+rect.h*0.5+size as f32/3.0,size,LIGHTGRAY);
 }
 
@@ -169,6 +169,13 @@ impl Login {
 
 
     pub fn in_world(&self) -> bool { self.world.is_some() }
+
+    pub(super) fn icon_bytes(&self) -> usize { self.desktop.bag.icon_bytes() }
+
+    pub(super) fn perf_panels(&self) -> [bool; 5] {
+        [self.in_world(), self.desktop.bag.open, self.desktop.bag.gear.open,
+            self.desktop.pets.open, self.desktop.pets.equipping()]
+    }
 
     pub(super) fn map_bytes(&self) -> (usize, usize) {
         self.world.as_ref().map_or((0, 0), Online::map_bytes)
@@ -375,8 +382,8 @@ impl Login {
                 if let Some(world) = &mut self.world { world.minimap.save(); }
                 let mut next = Online::new(rest, self.player.ok_or("缺少玩家编号")?, image, resources, audio,
                     connection, &self.server, &self.fields[0].value, self.roles[self.selected].registration)?;
-                if let Some(world) = &self.world {
-                    next.minimap.inherit(&world.minimap);
+                if let Some(world) = &mut self.world {
+                    next.inherit(world);
                 }
                 if self.world.is_none() {
                     for role in &mut self.roles { role.release_preview(); }
@@ -480,11 +487,16 @@ impl Login {
         }
         let revision = self.map_revision;
         let choosing = self.state == State::Choose;
+        let mut step = crate::timing::UpdateTimer::new("network");
         for _ in 0..128 {
             match self.connection.as_ref().ok_or("连接已关闭")?.incoming.try_recv() {
                 Ok(line) => {
                     let logging_out = self.state == State::LoggingOut;
-                    self.packet(&line?, resources, audio, effects)?;
+                    let line = line?;
+                    let started = std::time::Instant::now();
+                    let result = self.packet(&line, resources, audio, effects);
+                    crate::timing::UpdateTrace::packet(&line, started.elapsed());
+                    result?;
                     if logging_out && self.state == State::Returning { effects.pending.clear(); }
                     if self.state == State::Closed { return Ok(()); }
                 }
@@ -492,6 +504,7 @@ impl Login {
                 Err(_) => return Err("网络连接已关闭".into()),
             }
         }
+        step.next("heartbeat");
         let connection = self.connection.as_ref().ok_or("连接已关闭")?;
         if self.saving() {
             if get_time() > self.deadline { return Err("未收到角色保存确认".into()); }
@@ -504,14 +517,17 @@ impl Login {
                 self.ping = get_time();
             }
         }
+        if self.world.is_none() { step.next("roles"); }
         if let Some(world) = &mut self.world {
             if get_time() - self.last_clock >= 60.0 {
                 connection.send("DE".into())?;
                 self.last_clock = get_time();
             }
             if self.battle.active {
+                step.next("battle");
                 return self.battle.update(input,connection,&self.desktop.skills,&self.desktop.pets,resources,dt,effects);
             }
+            step.next("desktop");
             let panel_input = if revision != self.map_revision || !world.ready() {
                 true
             } else if self.messages.modal() {
@@ -525,9 +541,12 @@ impl Login {
             } else {
                 self.desktop.update(input,connection,resources,world.stationary_tile(),audio,show_stats)
             };
+            step.next("world");
             world.update(dt, input, resources, effects, connection, &mut self.messages, panel_input)?;
             if world.ready() {
+                step.next("bag");
                 self.desktop.bag.prepare(resources,self.desktop.pets.equipment_slot());
+                step.next("gear");
                 self.desktop.bag.gear.prepare_player(world,resources);
             }
         } else if let State::ConfirmDelete(id) = self.state {
@@ -684,6 +703,7 @@ impl Login {
             return;
         }
         clear_background(Color::from_rgba(17, 24, 34, 255));
+        let _text = ui.text_layer();
         if self.registration.open() {
             self.registration.draw(ui,&self.server_name);
             return;

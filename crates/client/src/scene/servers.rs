@@ -73,6 +73,7 @@ impl Picker {
 
     pub(super) fn draw(&self, ui: &Ui) {
         clear_background(Color::from_rgba(17,24,34,255));
+        let _text = ui.text_layer();
         let count = self.entries.len();
         let layout = Layout::new(count);
         ui.center("选择服务器",layout.first.y-60.0,36,WHITE);

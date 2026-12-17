@@ -1,8 +1,11 @@
+mod loader;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use macroquad::audio::{PlaySoundParams, Sound, load_sound_from_bytes, play_sound, set_sound_volume, stop_sound};
+use macroquad::audio::{PlaySoundParams, Sound, play_sound, set_sound_volume, stop_sound};
+use loader::{Load, Loader};
 
 use crate::config::AudioConfig;
 
@@ -18,7 +21,10 @@ pub struct Audio {
     pub effects: Vec<PathBuf>,
     ids: HashMap<u16, usize>,
     track: Option<(usize, Sound)>,
-    pending: Option<(Channel, usize, bool)>,
+    music_loader: Loader,
+    effect_loader: Loader,
+    pending: Option<(Channel, usize, bool, Load)>,
+    loading_effects: Vec<(u16, Load, usize)>,
     preview: Option<Sound>,
     cache: HashMap<u16, Option<Sound>>,
     music_bytes: u64,
@@ -69,16 +75,22 @@ impl Audio {
         log::info!("Audio: {} music files, {} effects, {} BGM IDs", music.len(), effects.len(), ids.len());
         Self {
             config, music, effects, ids, track: None, pending: None,
+            music_loader: Loader::new("cg-music"), effect_loader: Loader::new("cg-effects"),
+            loading_effects: Vec::new(),
             preview: None, cache: HashMap::new(), status: String::new(),
             music_bytes: 0, preview_bytes: 0, effect_bytes: 0,
         }
     }
 
     pub fn select_scene(&mut self, id: u16) {
-        self.stop_preview();
+        self.loading_effects.clear();
         for sound in self.cache.values().flatten() {
             stop_sound(sound);
         }
+        if let Some((Channel::Music, index, true, _)) = &self.pending {
+            if id != 0 && self.ids.get(&id) == Some(index) { return; }
+        }
+        self.stop_preview();
         if id == 0 {
             self.stop_music();
             return;
@@ -92,7 +104,7 @@ impl Audio {
             return;
         }
         self.stop_music();
-        self.pending = Some((Channel::Music, index, true));
+        self.queue(Channel::Music, index, true);
     }
 
     pub fn files(&self, channel: Channel) -> &[PathBuf] {
@@ -112,7 +124,14 @@ impl Audio {
 
     pub fn audition(&mut self, channel: Channel, index: usize, repeat: bool) {
         self.stop();
-        self.pending = Some((channel, index, repeat));
+        self.queue(channel, index, repeat);
+    }
+
+    fn queue(&mut self, channel: Channel, index: usize, repeat: bool) {
+        let Some(path) = self.files(channel).get(index) else { return };
+        let load = self.music_loader.request(path);
+        self.pending = Some((channel, index, repeat, load));
+        self.status = "Loading".into();
     }
 
     pub fn decoded_bytes(&self) -> (u64, u64) {
@@ -136,6 +155,7 @@ impl Audio {
     }
 
     pub fn stop(&mut self) {
+        self.loading_effects.clear();
         self.stop_preview();
         self.stop_music();
         for sound in self.cache.values().flatten() {
@@ -178,9 +198,38 @@ impl Audio {
     }
 
     pub async fn flush(&mut self) {
-        let Some((channel, index, looped)) = self.pending.take() else { return };
-        let Some(path) = self.files(channel).get(index) else { return };
-        match load(path).await {
+        let mut i = 0;
+        while i < self.loading_effects.len() {
+            let (id, load, _) = &mut self.loading_effects[i];
+            let Some(result) = load.poll("effect", *id as usize).await else {
+                i += 1;
+                continue;
+            };
+            let (id, _, plays) = self.loading_effects.swap_remove(i);
+            let sound = match result {
+                Ok((sound, bytes)) => {
+                    self.effect_bytes += bytes;
+                    let volume = self.gain(Channel::Effect);
+                    if volume > 0.0 {
+                        for _ in 0..plays {
+                            play_sound(&sound, PlaySoundParams { looped: false, volume });
+                        }
+                    }
+                    Some(sound)
+                }
+                Err(error) => {
+                    log::warn!("Cannot load effect {id}: {error}");
+                    None
+                }
+            };
+            self.cache.insert(id, sound);
+        }
+        let Some((channel, index, looped, load)) = &mut self.pending else { return };
+        let (channel, index, looped) = (*channel, *index, *looped);
+        let kind = if channel == Channel::Music { "music_index" } else { "preview_index" };
+        let Some(result) = load.poll(kind, index).await else { return };
+        self.pending = None;
+        match result {
             Ok((sound, bytes)) => {
                 play_sound(&sound, PlaySoundParams { looped, volume: self.gain(channel) });
                 self.status = (if looped { "Looping" } else { "Played once" }).into();
@@ -196,32 +245,29 @@ impl Audio {
                 }
             }
             Err(error) => {
-                log::warn!("Cannot play {}: {error}", path.display());
+                log::warn!("Cannot play {}: {error}", self.files(channel)[index].display());
                 self.status = format!("Cannot play: {error}");
             }
         }
     }
 
-    pub async fn effect(&mut self, id: u16, path: &Path) {
+    pub fn effect(&mut self, id: u16, path: &Path) {
         let volume = self.gain(Channel::Effect);
         if volume == 0.0 { return; }
-        if !self.cache.contains_key(&id) {
-            let sound = load(path).await.map_err(|e| log::warn!("{}: {e}", path.display())).ok()
-                .map(|(sound, bytes)| {
-                    self.effect_bytes += bytes;
-                    sound
-                });
-            self.cache.insert(id, sound);
-        }
-        if let Some(Some(sound)) = self.cache.get(&id) {
-            play_sound(sound, PlaySoundParams { looped: false, volume });
+        if let Some(sound) = self.cache.get(&id) {
+            if let Some(sound) = sound {
+                play_sound(sound, PlaySoundParams { looped: false, volume });
+            }
+        } else if let Some((_, _, plays)) = self.loading_effects.iter_mut().find(|entry| entry.0 == id) {
+            *plays += 1;
+        } else {
+            self.loading_effects.push((id, self.effect_loader.request(path), 1));
         }
     }
 }
 
-async fn load(path: &Path) -> Result<(Sound, u64), String> {
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let mut cursor = std::io::Cursor::new(&bytes);
+fn validate_wav(bytes: &[u8]) -> Result<u64, String> {
+    let mut cursor = std::io::Cursor::new(bytes);
     let reader = hound::WavReader::new(&mut cursor).map_err(|e| e.to_string())?;
     let spec = reader.spec();
     let samples = u64::from(reader.len());
@@ -234,6 +280,5 @@ async fn load(path: &Path) -> Result<(Sound, u64), String> {
     }
     // quad-snd mixes stereo f32 frames at 44.1 kHz.
     let frames = samples / u64::from(spec.channels) * 44_100 / u64::from(spec.sample_rate);
-    let sound = load_sound_from_bytes(&bytes).await.map_err(|error| error.to_string())?;
-    Ok((sound, frames * 8))
+    Ok(frames * 8)
 }

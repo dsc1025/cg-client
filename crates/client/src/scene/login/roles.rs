@@ -122,12 +122,16 @@ impl Layout {
             }
             draw_rectangle(slot.x,y+slot.h-2.0,slot.w,2.0,tint);
             let center = |text: &str, dy: f32, size, color| {
-                let mut label = text.to_owned();
-                if ui.width(text,size) > slot.w-12.0 {
-                    while !label.is_empty() && ui.width(&label,size)+ui.width("…",size) > slot.w-12.0 { label.pop(); }
-                    label.push('…');
+                let width = ui.width(text,size);
+                if width <= slot.w-12.0 {
+                    ui.measured_label(text,x-width*0.5,y+dy,size,color);
+                    return;
                 }
-                ui.label(&label,x-ui.width(&label,size)*0.5,y+dy,size,color);
+                let mut label = text.to_owned();
+                let limit = slot.w-12.0-ui.width("…",size);
+                while label.pop().is_some() && ui.width(&label,size) > limit {}
+                label.push('…');
+                ui.measured_label(&label,x-ui.width(&label,size)*0.5,y+dy,size,color);
             };
             let Some(i) = index else {
                 if !available { center("空位",98.0,20,GRAY); }

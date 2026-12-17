@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cg_core::coords::WorldPoint;
@@ -9,6 +9,40 @@ use crate::render::sprite::{Layer, Sprite};
 use crate::render::texture;
 
 pub type Key = (usize, u64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImageUse { Display, Entity, Icon }
+
+fn hit_mask(rgba: &[u8]) -> Vec<u8> {
+    let mut mask = Vec::with_capacity(rgba.len().div_ceil(32));
+    let mut blocks = rgba.chunks_exact(32);
+    for p in &mut blocks {
+        mask.push(u8::from(p[3] != 0)
+            | (u8::from(p[7] != 0) << 1)
+            | (u8::from(p[11] != 0) << 2)
+            | (u8::from(p[15] != 0) << 3)
+            | (u8::from(p[19] != 0) << 4)
+            | (u8::from(p[23] != 0) << 5)
+            | (u8::from(p[27] != 0) << 6)
+            | (u8::from(p[31] != 0) << 7));
+    }
+    if !blocks.remainder().is_empty() {
+        let mut bits = 0;
+        for (i, pixel) in blocks.remainder().chunks_exact(4).enumerate() {
+            bits |= u8::from(pixel[3] != 0) << i;
+        }
+        mask.push(bits);
+    }
+    mask
+}
+
+static ICON_COUNT: AtomicUsize = AtomicUsize::new(0);
+static ICON_LOAD_US: AtomicUsize = AtomicUsize::new(0);
+static ICON_UPLOAD_US: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn take_icon_timings() -> [usize; 3] {
+    [&ICON_COUNT, &ICON_LOAD_US, &ICON_UPLOAD_US].map(|value| value.swap(0, Ordering::Relaxed))
+}
 
 pub struct ImageEntry {
     pub texture: Texture2D,
@@ -29,7 +63,7 @@ impl ImageEntry {
         if sprite.flip.0 { x = width - 1 - x; }
         if sprite.flip.1 { y = sprite.size.y as usize - 1 - y; }
         let i = y * width + x;
-        self.opaque.is_empty() || self.opaque[i / 8] & (1 << (i % 8)) != 0
+        !self.opaque.is_empty() && self.opaque[i / 8] & (1 << (i % 8)) != 0
     }
 
     pub fn sprite(&self, position: WorldPoint, layer: Layer) -> Sprite<'_> {
@@ -64,6 +98,13 @@ impl Drop for Textures {
 
 impl Textures {
     pub fn total_bytes() -> usize { TEXTURE_BYTES.load(Ordering::Relaxed) }
+    pub fn bytes(&self) -> usize { self.bytes }
+
+    pub(super) fn take_for_map(&mut self) -> Self {
+        let mut cache = std::mem::take(self);
+        cache.entries.retain(|_, image| image.is_some());
+        cache
+    }
 
     pub fn begin(&mut self) {
         self.tick += 1;
@@ -80,11 +121,15 @@ impl Textures {
     }
 
     pub fn prepare(&mut self, key: Key, resources: &mut Resources) {
-        self.prepare_image(key, 0, resources, true);
+        self.prepare_image(key, 0, resources, ImageUse::Display);
+    }
+
+    pub(super) fn prepare_entity(&mut self, key: Key, palette_id: u16, resources: &mut Resources) {
+        self.prepare_image(key, palette_id, resources, ImageUse::Entity);
     }
 
     pub fn prepare_icon(&mut self, key: Key, resources: &mut Resources) {
-        self.prepare_image(key, 0, resources, false);
+        self.prepare_image(key, 0, resources, ImageUse::Icon);
     }
 
     pub fn icon_cached(&mut self, key: Key) -> bool {
@@ -94,29 +139,52 @@ impl Textures {
     }
 
     pub fn prepare_actor(&mut self, pack: usize, clip: &Clip, index: usize, resources: &mut Resources) {
-        self.prepare_image((pack, clip.frames[index].row as u64), clip.palette, resources, true);
+        self.prepare_image((pack, clip.frames[index].row as u64), clip.palette, resources, ImageUse::Display);
     }
 
-    fn prepare_image(&mut self, key: Key, palette_id: u16, resources: &mut Resources, hit_mask: bool) {
-        if let Some(entry) = self.entries.get_mut(&(key, palette_id)) {
-            if let Some(image) = entry { image.last_used = self.tick; }
-            return;
-        }
+    fn prepare_image(&mut self, key: Key, palette_id: u16, resources: &mut Resources, usage: ImageUse) {
+        let slot = match self.entries.entry((key, palette_id)) {
+            Entry::Occupied(entry) => {
+                let slot = entry.into_mut();
+                let Some(image) = slot.as_mut() else { return };
+                image.last_used = self.tick;
+                if usage != ImageUse::Entity || !image.opaque.is_empty() { return; }
+                slot
+            }
+            Entry::Vacant(entry) => entry.insert(None),
+        };
+        let mut step = crate::timing::UpdateTimer::new("palette");
+        let icon_start = (usage == ImageUse::Icon).then(std::time::Instant::now);
         let selected = resources.animation_palette(palette_id).unwrap_or_else(|error| {
             log::warn!("Animation palette {palette_id}: {error}");
             None
         });
-        let image = match resources.graphic(key.0, key.1) {
+        step.next("graphic_load");
+        let source = resources.graphic(key.0, key.1);
+        step.next("rgba_decode");
+        let image = match source {
             Ok((graphic, _, palette)) => match graphic.animation_rgba(palette, selected.as_deref()) {
                 Ok(rgba) => {
-                    let texture = texture::upload_rgba(graphic.size, &rgba);
-                    let mut opaque = Vec::new();
-                    if hit_mask {
-                        opaque.resize(rgba.len().div_ceil(32),0u8);
-                        for (i, pixel) in rgba.chunks_exact(4).enumerate() {
-                            if pixel[3] != 0 { opaque[i / 8] |= 1 << (i % 8); }
-                        }
+                    let opaque = if usage == ImageUse::Entity {
+                        step.next("hit_mask");
+                        hit_mask(&rgba)
+                    } else { Vec::new() };
+                    if let Some(cached) = slot.as_mut() {
+                        self.bytes += opaque.len();
+                        TEXTURE_BYTES.fetch_add(opaque.len(), Ordering::Relaxed);
+                        cached.opaque = opaque;
+                        return;
                     }
+                    step.next("texture_upload");
+                    let upload_start = icon_start.map(|_| std::time::Instant::now());
+                    let texture = texture::upload_rgba(graphic.size, &rgba);
+                    if let Some((start, upload)) = icon_start.zip(upload_start) {
+                        let elapsed = upload.elapsed();
+                        ICON_COUNT.fetch_add(1, Ordering::Relaxed);
+                        ICON_LOAD_US.fetch_add((upload - start).as_micros() as usize, Ordering::Relaxed);
+                        ICON_UPLOAD_US.fetch_add(elapsed.as_micros() as usize, Ordering::Relaxed);
+                    }
+                    step.next("image_cache");
                     self.bytes += rgba.len() + opaque.len();
                     TEXTURE_BYTES.fetch_add(rgba.len() + opaque.len(), Ordering::Relaxed);
                     Some(ImageEntry {
@@ -136,7 +204,7 @@ impl Textures {
                 None
             }
         };
-        self.entries.insert((key, palette_id), image);
+        if image.is_some() { *slot = image; }
     }
 
     pub fn get(&self, key: Key) -> Option<&ImageEntry> {

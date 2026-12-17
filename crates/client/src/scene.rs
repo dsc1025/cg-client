@@ -1,5 +1,6 @@
 mod animation;
 mod assets;
+pub(crate) use assets::take_icon_timings;
 mod audio_browser;
 mod browser;
 mod grid;
@@ -44,6 +45,17 @@ pub struct SceneManager {
 }
 
 impl SceneManager {
+    pub(crate) fn font_stats(&self) -> [Option<macroquad::text::FontAtlasStats>; 2] {
+        self.ui.font_stats()
+    }
+
+    pub(crate) fn perf_panels(&self) -> [bool; 5] {
+        match &self.current {
+            Scene::Login(form) => form.perf_panels(),
+            _ => [false; 5],
+        }
+    }
+
     pub fn memory_stats(&self) -> [String; 3] {
         const MIB: f64 = 1_048_576.0;
         let (map, mini) = match &self.current {
@@ -53,10 +65,15 @@ impl SceneManager {
         };
         let (music, effects) = self.audio.decoded_bytes();
         let textures = assets::Textures::total_bytes();
+        let icons = match &self.current {
+            Scene::Login(form) => form.icon_bytes(),
+            _ => 0,
+        };
         let graphics = self.resources.cache_usage().1;
         let index = self.resources.tile_index_bytes();
         [
-            format!("Cache (MiB)   Textures ~{:.1}   Graphics {:.1}", textures as f64/MIB, graphics as f64/MIB),
+            format!("Cache (MiB)   Textures ~{:.1} (Icons {:.2})   Graphics {:.1}",
+                textures as f64/MIB, icons as f64/MIB, graphics as f64/MIB),
             format!("Audio (MiB)   BGM ~{:.1}   SFX ~{:.1}", music as f64/MIB, effects as f64/MIB),
             format!("Map (MiB)   Tiles ~{:.1}   Index ~{:.1}   Mini ~{:.2}", map as f64/MIB, index as f64/MIB, mini as f64/MIB),
         ]
@@ -94,6 +111,15 @@ impl SceneManager {
     }
 
     pub fn update(&mut self, delta: f32, input: &FrameInput, show_stats: &mut bool) {
+        if let Some(report) = self.resources.poll_tile_preload() {
+            match report {
+                Ok(m) => log::info!(target: "perf",
+                    "tile_preload index_files={} index_read_us={} index_build_us={} index_wait_us={} index_bytes={}",
+                    m.index_files, m.index_read.as_micros(), m.index_build.as_micros(),
+                    m.index_wait.as_micros(), self.resources.tile_index_bytes()),
+                Err(error) => log::warn!("Graphic index preload failed: {error}"),
+            }
+        }
         let previous = self.current.screen();
         let idle = FrameInput::default();
         let input = if self.transition.active() { &idle } else { input };
@@ -126,7 +152,7 @@ impl SceneManager {
         self.audio.flush().await;
         for id in self.effects.pending.drain(..) {
             if let Some(path) = self.resources.sounds.get(&id) {
-                self.audio.effect(id, path).await;
+                self.audio.effect(id, path);
             }
         }
     }

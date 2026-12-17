@@ -94,7 +94,7 @@ impl Form {
             let y = minus.y+22.0*p.scale;
             ui.label(name,minus.x-70.0*p.scale,y,p.font_size(18),WHITE);
             let value = self.values[i].to_string();
-            ui.label(&value,minus.x+71.0*p.scale-ui.width(&value,p.font_size(18))*0.5,y,p.font_size(18),GOLD);
+            ui.measured_label(&value,minus.x+71.0*p.scale-ui.width(&value,p.font_size(18))*0.5,y,p.font_size(18),GOLD);
             button(minus,"-",self.values[i]>0);
             button(plus,"+",self.blocked(i).is_none());
         }

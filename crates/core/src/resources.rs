@@ -47,6 +47,8 @@ pub struct Resources {
     pub sounds: BTreeMap<u16, PathBuf>,
     pub warps: map::Warps,
     tiles: Option<map::TileIndex>,
+    tile_worker: Option<std::thread::JoinHandle<(io::Result<map::TileIndex>, map::MapLoadStats)>>,
+    tile_report: Option<io::Result<map::MapLoadStats>>,
     files: BTreeMap<PathBuf, u64>,
     packs: Vec<GraphicPack>,
     cache: VecDeque<((usize, u64), Graphic)>,

@@ -2,8 +2,131 @@ pub mod sprite;
 pub mod texture;
 
 use macroquad::prelude::*;
+use macroquad::text::FontAtlasStats;
+use std::fmt::Write;
+use std::time::{Duration, Instant};
+
+struct PerfLog {
+    update_peak: crate::timing::UpdateTrace,
+    fonts: [FontAtlasStats; 2],
+    textures: (u64, u64),
+    since: Instant,
+    frames: u32,
+    panels: [bool; 5],
+    slow: u32,
+    worst: [Duration; 6],
+    #[cfg(windows)]
+    ram: Option<usize>,
+    #[cfg(windows)]
+    cpu: Option<(Instant, u64)>,
+}
+
+fn frame_detail(stages: [Duration; 6]) -> String {
+    let total = stages.iter().sum::<Duration>().as_millis();
+    let [update,audio,draw,ui,limit,present] = stages.map(|d| d.as_millis());
+    format!("{total} ms   Update {update}   Audio {audio}   Draw {draw}   HUD {ui}   Limit {limit}   Present {present}")
+}
+
+impl PerfLog {
+    fn new() -> Self {
+        log::info!(target: "perf", "equipment_panel_text=true window_text=batched atlas_update=partial");
+        Self {
+            update_peak: Default::default(),
+            fonts: Default::default(),
+            textures: (0, 0),
+            since: Instant::now(), frames: 0, panels: [false; 5],
+            slow: 0, worst: [Duration::ZERO; 6],
+            #[cfg(windows)]
+            ram: working_set_bytes().map(|v| v.0),
+            #[cfg(windows)]
+            cpu: process_time(),
+        }
+    }
+
+    fn graphics(&mut self, scenes: &crate::scene::SceneManager, line: &mut String) {
+        let (w, h) = macroquad::miniquad::window::screen_size();
+        let scale = macroquad::miniquad::window::dpi_scale();
+        let _ = write!(line, " | window={:.0}x{:.0} framebuffer={w:.0}x{h:.0} dpi_scale={scale:.3}",
+            screen_width(), screen_height());
+        #[cfg(windows)]
+        let _ = write!(line, " effective_dpi={:.0}", scale * 96.0);
+        for (i, stats) in scenes.font_stats().into_iter().enumerate() {
+            let name = ["main", "title"][i];
+            let Some(font) = stats else {
+                let _ = write!(line, " | font_{name}=shared_main");
+                continue;
+            };
+            let prev = std::mem::replace(&mut self.fonts[i], font);
+            let bytes = u64::from(font.width) * u64::from(font.height) * 4;
+            let _ = write!(line, " | font_{name}={}x{} rgba_bytes={bytes} glyphs={} growths={} growths_total={} uploads={} upload_bytes={} uploads_total={} upload_bytes_total={}",
+                font.width, font.height, font.glyphs, font.growths - prev.growths, font.growths,
+                font.uploads - prev.uploads, font.upload_bytes - prev.upload_bytes, font.uploads, font.upload_bytes);
+            let partial = font.partial_uploads - prev.partial_uploads;
+            let partial_bytes = font.partial_bytes - prev.partial_bytes;
+            let full = font.uploads - prev.uploads - partial;
+            let full_bytes = font.upload_bytes - prev.upload_bytes - partial_bytes;
+            let _ = write!(line, " full_uploads={full} full_bytes={full_bytes} partial_uploads={partial} partial_bytes={partial_bytes} partial_uploads_total={} partial_bytes_total={}",
+                font.partial_uploads, font.partial_bytes);
+        }
+        let (count, bytes) = macroquad::texture::texture_upload_totals();
+        let _ = write!(line, " | Texture2D uploads={} upload_bytes={} uploads_total={count} upload_bytes_total={bytes}",
+            count - self.textures.0, bytes - self.textures.1);
+        self.textures = (count, bytes);
+    }
+
+    fn record(&mut self, stages: [Duration; 6], total: Duration, scenes: &crate::scene::SceneManager) {
+        self.frames += 1;
+        if total.as_millis() >= 100 {
+            self.slow += 1;
+            if total > self.worst.iter().sum::<Duration>() { self.worst = stages; }
+        }
+        let panels = scenes.perf_panels();
+        let now = Instant::now();
+        let elapsed = (now - self.since).as_secs_f64();
+        if panels == self.panels && elapsed < 1.0 { return; }
+
+        let mut detail = String::new();
+        if panels != self.panels {
+            for (i, name) in ["world", "B/bag", "V/gear", "P/pets", "pet_gear"].iter().enumerate() {
+                if panels[i] != self.panels[i] {
+                    detail.push_str(&format!(" {name}={}", if panels[i] { "open" } else { "close" }));
+                }
+            }
+            detail.push_str(&format!(" frame=[{}]", frame_detail(stages)));
+            self.panels = panels;
+        }
+        if self.slow > 0 {
+            detail.push_str(&format!(" slow_count={} worst=[{}]", self.slow, frame_detail(self.worst)));
+        }
+        #[cfg(windows)]
+        {
+            if let Some(cpu) = cpu_usage(&mut self.cpu) {
+                detail.push_str(&format!(" CPU={cpu:.1}%"));
+            }
+            if let Some((ram, peak)) = working_set_bytes() {
+                let mib = 1_048_576.0;
+                detail.push_str(&format!(" RAM={:.1}MiB peak={:.1}MiB", ram as f64/mib, peak as f64/mib));
+                if let Some(last) = self.ram.replace(ram) {
+                    detail.push_str(&format!(" sample_delta={:+.1}MiB", (ram as f64-last as f64)/mib));
+                }
+            }
+        }
+        let [icons, load, upload] = crate::scene::take_icon_timings();
+        let [cache, audio, map] = scenes.memory_stats();
+        let mut graphics = String::new();
+        self.graphics(scenes, &mut graphics);
+        self.update_peak.append_peak(&mut graphics);
+        let fps = self.frames as f64 / elapsed.max(f64::EPSILON);
+        log::info!(target: "perf", "interval={elapsed:.3}s FPS={fps:.1}{detail} icons_loaded={icons} load_us={load} upload_us={upload} | {cache} | {audio} | {map}{graphics}");
+        self.since = now;
+        self.frames = 0;
+        self.slow = 0;
+        self.worst = [Duration::ZERO; 6];
+    }
+}
 
 pub struct Renderer {
+    perf: PerfLog,
     pub(crate) show_stats: bool,
     sample_time: f32,
     frames: u32,
@@ -17,6 +140,7 @@ pub struct Renderer {
 impl Renderer {
     pub fn new(show_stats: bool) -> Self {
         Self {
+            perf: PerfLog::new(),
             show_stats,
             sample_time: 0.0,
             frames: 0,
@@ -26,6 +150,22 @@ impl Renderer {
             #[cfg(windows)]
             cpu_sample: None,
         }
+    }
+
+    pub(crate) fn record_update(&mut self, elapsed: Duration) {
+        self.perf.update_peak.keep_peak(elapsed);
+    }
+
+    pub(crate) fn log_final_graphics(&mut self, scenes: &crate::scene::SceneManager) {
+        let mut graphics = String::new();
+        self.perf.graphics(scenes, &mut graphics);
+        self.perf.update_peak.append_peak(&mut graphics);
+        log::info!(target: "perf", "final_graphics{graphics}");
+    }
+
+    pub fn record_frame(&mut self, stages: [Duration;6], scenes: &crate::scene::SceneManager) {
+        let duration = stages.iter().sum::<Duration>();
+        self.perf.record(stages, duration, scenes);
     }
 
     pub fn draw_overlay(&mut self, delta: f32, scenes: &crate::scene::SceneManager) {
@@ -44,21 +184,13 @@ impl Renderer {
                 self.stats = format!("{fps:.1} FPS");
                 #[cfg(windows)]
                 {
-                    let current = process_time();
-                    let usage = self.cpu_sample.zip(current).and_then(|((then, start), (now, end))| {
-                        let elapsed = now.duration_since(then).as_secs_f64();
-                        let cores = std::thread::available_parallelism().ok()?.get() as f64;
-                        let seconds = end.checked_sub(start)? as f64 / 10_000_000.0;
-                        (elapsed > 0.0).then(|| (100.0 * seconds / elapsed / cores).min(100.0))
-                    });
-                    self.cpu_sample = current;
-                    match usage {
+                    match cpu_usage(&mut self.cpu_sample) {
                         Some(percent) => self.stats.push_str(&format!("   CPU {percent:.1}%")),
                         None => self.stats.push_str("   CPU --"),
                     }
                 }
                 #[cfg(windows)]
-                if let Some(bytes) = working_set_bytes() {
+                if let Some((bytes, _)) = working_set_bytes() {
                     self.stats.push_str(&format!("   RAM {:.1} MiB", bytes as f64 / 1_048_576.0));
                 }
                 self.stats.push_str(&format!("   {:.0} x {:.0}", screen_width(), screen_height()));
@@ -81,6 +213,17 @@ impl Renderer {
 }
 
 #[cfg(windows)]
+fn cpu_usage(sample: &mut Option<(Instant, u64)>) -> Option<f64> {
+    let current = process_time();
+    let previous = std::mem::replace(sample, current);
+    let ((then, start), (now, end)) = previous.zip(current)?;
+    let elapsed = now.duration_since(then).as_secs_f64();
+    let cores = std::thread::available_parallelism().ok()?.get() as f64;
+    let seconds = end.checked_sub(start)? as f64 / 10_000_000.0;
+    (elapsed > 0.0).then(|| (100.0 * seconds / elapsed / cores).min(100.0))
+}
+
+#[cfg(windows)]
 fn process_time() -> Option<(std::time::Instant, u64)> {
     type FileTime = [u32; 2];
     #[link(name = "Kernel32")]
@@ -96,7 +239,7 @@ fn process_time() -> Option<(std::time::Instant, u64)> {
 }
 
 #[cfg(windows)]
-fn working_set_bytes() -> Option<usize> {
+fn working_set_bytes() -> Option<(usize, usize)> {
     use std::ffi::c_void;
 
     #[repr(C)]
@@ -121,5 +264,5 @@ fn working_set_bytes() -> Option<usize> {
     let size = std::mem::size_of::<ProcessMemoryCounters>() as u32;
     let mut counters = ProcessMemoryCounters { size, ..Default::default() };
     let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
-    (ok != 0).then_some(counters.working_set)
+    (ok != 0).then_some((counters.working_set, counters.peak_working_set))
 }
