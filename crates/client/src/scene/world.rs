@@ -95,11 +95,15 @@ impl Actor {
         Some(Self { animation, pack: archive.pack, clip: 0, player: Playback::default(), name_height: None })
     }
 
-    fn select(&mut self, walker: &Walker) {
-        let action = if walker.destination().is_some() { 1 } else { 0 };
+    fn motion_clip(&self, direction: u16, walking: bool) -> usize {
+        let action = if walking { 1 } else { 0 };
         let clips = &self.animation.clips;
-        let clip = clips.iter().position(|c| c.action == action && c.direction == walker.direction)
-            .or_else(|| clips.iter().position(|c| c.action == action)).unwrap_or(0);
+        clips.iter().position(|c| c.action == action && c.direction == direction)
+            .or_else(|| clips.iter().position(|c| c.action == action)).unwrap_or(0)
+    }
+
+    fn select(&mut self, walker: &Walker) {
+        let clip = self.motion_clip(walker.direction,walker.destination().is_some());
         if self.clip != clip {
             self.clip = clip;
             self.player = Playback::default();

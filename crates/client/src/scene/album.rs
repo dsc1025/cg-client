@@ -25,7 +25,12 @@ fn row(p: Rect, i: usize) -> Rect {
 }
 
 fn arrow(p: Rect, category: bool, next: bool) -> Rect {
-    Rect::new(p.x+if next { 220.0 } else { 20.0 },p.y+if category { 60.0 } else { 390.0 },34.0,30.0)
+    let inset = if category { 0.0 } else { 38.0 };
+    Rect::new(p.x+if next { 220.0-inset } else { 20.0+inset },p.y+if category { 60.0 } else { 390.0 },34.0,30.0)
+}
+
+fn jump(p: Rect, next: bool) -> Rect {
+    Rect::new(p.x+if next { 220.0 } else { 20.0 },p.y+390.0,34.0,30.0)
 }
 
 fn filter(p: Rect) -> Rect { Rect::new(p.x+392.0,p.y+60.0,148.0,30.0) }
@@ -101,11 +106,14 @@ impl Album {
         }
         let page = self.selected / PAGE;
         let count = (self.entries.len() - page*PAGE).min(PAGE);
-        let delta = if inside { page_step(input,step(false)) } else { 0 };
+        let delta = if clicked(input,jump(p,true)) { 10 }
+            else if clicked(input,jump(p,false)) { -10 }
+            else if inside { page_step(input,step(false)) } else { 0 };
+        let target = page.saturating_add_signed(delta).min(self.entries.len().saturating_sub(1)/PAGE);
         let next = if let Some(i) = list_selection(input,count,|i| row(p,i)) {
             page*PAGE+i
-        } else if delta != 0 && page.saturating_add_signed(delta) != page {
-            page.saturating_add_signed(delta)*PAGE
+        } else if target != page {
+            target*PAGE
         } else { self.selected };
         if next != self.selected && next < self.entries.len() {
             self.selected = next;
@@ -122,6 +130,7 @@ impl Album {
             return;
         };
         for next in [false,true] {
+            ui.button_sized(jump(p,next),if next { "+10" } else { "-10" },false,15);
             for category in [false,true] {
                 ui.button(arrow(p,category,next),if next { ">" } else { "<" },false);
             }
@@ -132,7 +141,9 @@ impl Album {
         ui.button(filter(p),"只看已收录",self.collected_only);
         let page = self.selected / PAGE;
         let pages = self.entries.len().div_ceil(PAGE);
-        ui.label_fmt(format_args!("{} / {pages}",(page+1).min(pages)),p.x+103.0,p.y+412.0,18,WHITE);
+        ui.formatted(format_args!("{} / {pages}",(page+1).min(pages)),|text| {
+            ui.measured_label(text,p.x+137.0-ui.width(text,16)*0.5,p.y+411.0,16,WHITE);
+        });
         for (i,&id) in self.entries.iter().skip(page*PAGE).take(PAGE).enumerate() {
             let name = if self.collected(id) {
                 resources.album.get(&id).map_or("已收录",|v| v.name.as_str())

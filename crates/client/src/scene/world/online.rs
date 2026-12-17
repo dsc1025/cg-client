@@ -24,6 +24,7 @@ struct Entity {
     speed: u16,
     start_delay: f32,
     walk_hold: f32,
+    follower: Option<Box<RemotePet>>,
 }
 
 fn player_titles(fields: &[&str]) -> (String,String) {
@@ -96,6 +97,110 @@ impl Entity {
     }
 }
 
+struct Follower {
+    image: u32,
+    actor: Option<Actor>,
+    origin: Vec2,
+    target: Vec2,
+    progress: f32,
+    direction: u16,
+    frame_ticks: f64,
+    ticks_per_frame: usize,
+}
+
+struct RemotePet {
+    pet: Follower,
+    name: String,
+}
+
+impl Follower {
+    fn new(image: u32, tile: Tile, direction: u16, resources: &Resources) -> Self {
+        let pos = vec2(tile.x as f32,tile.y as f32);
+        Self {
+            image, actor: actor(resources,image), origin: pos, target: pos, progress: 1.0, direction,
+            frame_ticks: 0.0, ticks_per_frame: 0,
+        }
+    }
+
+    fn placement<'a>(fields: &[&'a str], owner: Tile) -> Option<(u32,Tile,u16,&'a str)> {
+        let flags = fields.get(16)?.parse::<i32>().ok()?;
+        if flags & 4 == 0 { return None; }
+        let mut extra = fields.get(17..)?;
+        if flags & 0x10 != 0 {
+            extra = extra.get(extra.iter().position(|&s| s == "EF")?+1..)?;
+        } else if flags & 1 != 0 || extra.first() == Some(&"EF") {
+            extra = extra.get(1..)?;
+        }
+        let image = extra.first()?.parse().ok()?;
+        let packed = extra.get(1)?.parse::<u16>().ok()?;
+        let direction = (packed/10).checked_sub(1)?;
+        if direction >= 8 { return None; }
+        let mut tile = owner;
+        if let Some(offset) = (packed%10).checked_sub(1) {
+            let &(dx,dy) = cg_core::movement::DIRECTIONS.get(usize::from(offset))?;
+            tile.x += dx;
+            tile.y += dy;
+        }
+        Some((image,tile,direction,*extra.get(4)?))
+    }
+
+    fn position(&self) -> WorldPoint {
+        let pos = self.origin.lerp(self.target,self.progress);
+        WorldPoint {
+            x: (pos.x+pos.y)*(TILE_WIDTH*0.5),
+            y: (pos.y-pos.x)*(TILE_HEIGHT*0.5),
+        }
+    }
+
+    fn start_step(&mut self, from: Tile) {
+        self.origin = self.origin.lerp(self.target,self.progress);
+        self.target = vec2(from.x as f32,from.y as f32);
+        let delta = self.target-self.origin;
+        self.progress = if delta == Vec2::ZERO { 1.0 } else { 0.0 };
+        if delta != Vec2::ZERO {
+            let angle = delta.x.atan2(-delta.y);
+            self.direction = ((angle/std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8) as u16;
+        }
+    }
+
+    fn advance(&mut self, dt: f32, step: f32, continuing: bool, textures: &mut Textures, resources: &mut Resources) {
+        let walking = self.progress < 1.0;
+        if walking {
+            let distance = self.origin.distance(self.target);
+            let left = (1.0-self.progress)*distance;
+            self.progress = if step >= left { 1.0 } else { self.progress+step/distance };
+        }
+        let position = self.position();
+        let Some(pet) = &mut self.actor else { return };
+        let keep_stride = continuing && pet.animation.clips[pet.clip].action == 1;
+        let next = pet.motion_clip(self.direction,walking || keep_stride);
+        let clip = &pet.animation.clips[next];
+        // Sprite durations use 16 ms units, but the game loop advances at 60 Hz.
+        if next != pet.clip || self.ticks_per_frame == 0 {
+            pet.clip = next;
+            pet.player = Playback::default();
+            let count = clip.frames.len();
+            let duration_ms = (clip.frame_time * count as f32 * 1000.0).round() as usize;
+            self.ticks_per_frame = (duration_ms / (16*count)).max(1);
+            self.frame_ticks = 0.5;
+        } else {
+            self.frame_ticks += f64::from(dt)*60.0;
+            let period = self.ticks_per_frame as f64;
+            if self.frame_ticks >= period {
+                pet.player.index = (pet.player.index+1)%clip.frames.len();
+                self.frame_ticks %= period;
+            }
+        }
+        textures.prepare_actor(pet.pack,clip,pet.player.index,resources);
+        if pet.name_height.is_none() {
+            if let Some(sprite) = textures.actor(pet.pack,clip,pet.player.index,position) {
+                let height = sprite.anchor.y * sprite.size.y;
+                if height > 0.0 { pet.name_height = Some(height); }
+            }
+        }
+    }
+}
+
 pub struct Online {
     level: Level,
     cache: Option<map_cache::MapCache>,
@@ -104,6 +209,8 @@ pub struct Online {
     sequence: i32,
     player: i32,
     actor: Option<Actor>,
+    follower: Option<Follower>,
+    pet_placement: Option<(u32,Tile,u16)>,
     entities: BTreeMap<i32, Entity>,
     hits: Vec<(i32, f32)>,
     labels: std::cell::RefCell<Vec<(bool, bool, f32, f32, i32)>>,
@@ -191,6 +298,7 @@ impl Online {
         };
         let world = Self {
             level, cache, minimap, group, sequence, player, actor: actor(resources, image),
+            follower: None, pet_placement: None,
             entities: BTreeMap::new(), hits: Vec::new(), labels: Default::default(),
             hovered: None, selected: None, pending_npc: None,
             sent: None, next_step_at: 0.0, next_turn_pickup_at: 0.0,
@@ -311,6 +419,8 @@ impl Online {
                     let mut walker = Walker::new(tile);
                     walker.direction = direction.rem_euclid(8) as u16;
                     self.level.walker = Some(walker);
+                    self.follower = None;
+                    self.pet_placement = None;
                     self.pending_npc = None;
                     self.sent = None;
                     self.pending.clear();
@@ -346,6 +456,9 @@ impl Online {
                 let tile = Tile { x, y };
                 if self.level.map.index(tile).is_none() { continue; }
                 if id == self.player {
+                    self.pet_placement = Follower::placement(&fields,tile)
+                        .filter(|&(_,pos,_,_)| self.level.map.index(pos).is_some())
+                        .map(|(image,pos,dir,_)| (image,pos,dir));
                     if let Some(walker) = &mut self.level.walker {
                         if walker.destination().is_none() && self.sent.is_none() && walker.tile == tile {
                             walker.direction = dir % 8;
@@ -366,10 +479,33 @@ impl Online {
                 };
                 let level = if fields.len() >= 9 { fields[6].parse().unwrap_or(0) } else { 0 };
                 let titles = if kind == Kind::Player { player_titles(&fields) } else { Default::default() };
+                let follower = if kind == Kind::Player {
+                    Follower::placement(&fields,tile)
+                        .filter(|&(_,pos,_,_)| self.level.map.index(pos).is_some())
+                        .map(|(image,pos,direction,name)| {
+                            let name = name.replace("\\c",",").replace("\\z","|").replace("\\y","\\");
+                            if let Some(entity) = self.entities.get_mut(&id) {
+                                if let Some(mut old) = entity.follower.take().filter(|f| f.pet.image == image) {
+                                    old.name = name;
+                                    if entity.walker.destination().unwrap_or(entity.walker.tile) == tile
+                                        && (entity.walker.next_tile().is_some() || old.pet.progress < 1.0) {
+                                        return old;
+                                    }
+                                    old.pet.origin = vec2(pos.x as f32,pos.y as f32);
+                                    old.pet.target = old.pet.origin;
+                                    old.pet.progress = 1.0;
+                                    old.pet.direction = direction;
+                                    return old;
+                                }
+                            }
+                            Box::new(RemotePet { pet: Follower::new(image,pos,direction,resources), name })
+                        })
+                } else { None };
                 if let Some(entity) = self.entities.get_mut(&id) {
                     if entity.kind == kind && entity.actor.as_ref().is_some_and(|a| a.animation.id == image) {
                         entity.name = name;
                         entity.titles = titles;
+                        entity.follower = follower;
                         entity.level = level;
                         entity.facing = dir % 8;
                         if entity.walker.destination().unwrap_or(entity.walker.tile) != tile {
@@ -390,7 +526,7 @@ impl Online {
                     log::warn!("Missing world graphic: object={id} image={image} fields={}", fields.len());
                 }
                 self.entities.insert(id, Entity { kind, image, name, titles, level, walker, actor: animation, picture,
-                    facing: dir % 8, speed: 100, start_delay: 0.0, walk_hold: 0.0 });
+                    facing: dir % 8, speed: 100, start_delay: 0.0, walk_hold: 0.0, follower });
             },
             "uSB" => for id in rest.split(',').filter_map(integer) {
                 self.entities.remove(&id);
@@ -418,14 +554,25 @@ impl Online {
                         let mut walker = Walker::new(tile);
                         walker.direction = dir % 8;
                         self.level.walker = Some(walker);
+                        self.follower = None;
+                        self.pet_placement = None;
                     }
                     continue;
                 }
                 let Some(entity) = self.entities.get_mut(&id) else { continue };
                 if fields[3] == "1" {
                     let starting = entity.walker.destination().is_none() && entity.walk_hold == 0.0;
+                    let previous = entity.walker.tile;
                     entity.walker.sync_step(tile);
                     if entity.walker.destination().is_none() {
+                        if previous != tile {
+                            if let Some(f) = &mut entity.follower {
+                                f.pet.origin = vec2(tile.x as f32,tile.y as f32);
+                                f.pet.target = f.pet.origin;
+                                f.pet.progress = 1.0;
+                                f.pet.direction = dir % 8;
+                            }
+                        }
                         entity.start_delay = 0.0;
                         entity.walk_hold = 0.0;
                     } else if entity.kind == Kind::Player && starting {
@@ -470,7 +617,7 @@ impl Online {
 
     pub fn update(&mut self, dt: f32, input: &FrameInput, resources: &mut Resources,
                   effects: &mut Effects, connection: &Connection, messages: &mut Messages,
-                  panel_input: bool) -> Result<(), String> {
+                  panel_input: bool, pet_image: Option<u32>) -> Result<(), String> {
         let mut step = crate::timing::UpdateTimer::new("messages");
         if !self.ready && get_time() > self.deadline { return Err("地图加载超时".into()); }
         if self.warp.is_some_and(|(_, deadline)| get_time() > deadline) {
@@ -504,6 +651,7 @@ impl Online {
             if let Some(id) = self.pending_npc { self.approach_npc(id, connection)?; }
         }
         step.next("movement");
+        self.sync_follower(pet_image,resources);
         let walker = self.level.walker.as_mut().ok_or("缺少玩家坐标")?;
         if let Some(next) = walker.next_tile() {
             if self.sent != Some(next) && get_time() >= self.next_step_at {
@@ -514,6 +662,7 @@ impl Online {
                 connection.send(format!("zA {} {} {} {}", number(walker.tile.x), number(walker.tile.y),
                     command, number(self.sequence)))?;
                 self.sent = Some(next);
+                if let Some(pet) = &mut self.follower { pet.start_step(walker.tile); }
                 self.next_step_at = get_time() + WALK_INTERVAL;
                 if self.pending.len() >= 32 { self.pending.pop_front(); }
                 self.pending.push_back(next);
@@ -548,22 +697,37 @@ impl Online {
 
         step.next("map_prepare");
         if self.ready { self.level.prepare(resources, self.actor.as_ref()); }
+        if let Some(pet) = &mut self.follower {
+            let continuing = self.level.walker.as_ref().is_some_and(|w| w.next_tile().is_some());
+            pet.advance(dt.min(0.1),dt.min(0.1)/WALK_INTERVAL as f32,continuing,&mut self.level.textures,resources);
+        }
         if let (Some(actor), Some(walker)) = (&mut self.actor, &self.level.walker) {
             cache_name_height(actor, &self.level.textures, walker);
         }
         step.next("entities");
         for entity in self.entities.values_mut() {
+            let interval = WALK_INTERVAL as f32 * 100.0 / f32::from(entity.speed);
+            let mut pet_dt = dt.min(0.1);
             if entity.walker.destination().is_some() {
                 let elapsed = dt - entity.start_delay;
+                pet_dt = elapsed.clamp(0.0,0.1);
                 entity.start_delay = (-elapsed).max(0.0);
                 if elapsed > 0.0 {
-                    entity.walker.update_remote(elapsed, WALK_INTERVAL as f32 * 100.0 / f32::from(entity.speed));
+                    if let Some(f) = &mut entity.follower {
+                        let from = entity.walker.tile;
+                        if f.pet.target != vec2(from.x as f32,from.y as f32) { f.pet.start_step(from); }
+                        pet_dt *= 1.0 + entity.walker.remaining_path().count().saturating_sub(2) as f32 * 0.15;
+                    }
+                    entity.walker.update_remote(elapsed,interval);
                     if entity.kind == Kind::Player { entity.walk_hold = REMOTE_WALK_BUFFER; }
                 }
             } else {
                 entity.walk_hold = (entity.walk_hold - dt).max(0.0);
             }
             if entity.walker.destination().is_none() { entity.walker.direction = entity.facing; }
+            if let Some(f) = &mut entity.follower {
+                f.pet.advance(dt.min(0.1),pet_dt/interval,entity.walk_hold > 0.0,&mut self.level.textures,resources);
+            }
             if let Some(actor) = &mut entity.actor {
                 if entity.start_delay == 0.0 && (entity.walker.destination().is_some()
                     || entity.walk_hold == 0.0 || entity.walker.direction != actor.animation.clips[actor.clip].direction) {
@@ -770,8 +934,39 @@ impl Online {
         entity.plaque(&self.level.map).map(|(tile, _, _)| tile)
     }
 
+    fn sync_follower(&mut self, image: Option<u32>, resources: &Resources) {
+        let (Some(image),Some(owner)) = (image,self.level.walker.as_ref()) else {
+            if self.follower.take().is_some() { self.pet_placement = None; }
+            return;
+        };
+        let placement = self.pet_placement.take().filter(|&(id,_,_)| id == image);
+        if let Some(pet) = self.follower.as_mut().filter(|pet| pet.image == image) {
+            if let Some((_,tile,dir)) = placement {
+                if self.sent.is_none() && pet.progress >= 1.0 {
+                    pet.origin = vec2(tile.x as f32,tile.y as f32);
+                    pet.target = pet.origin;
+                    pet.direction = dir;
+                }
+            }
+            return;
+        }
+        let (_,tile,direction) = placement.unwrap_or((image,owner.tile,owner.direction));
+        let mut pet = Follower::new(image,tile,direction,resources);
+        if self.sent.is_some() { pet.start_step(owner.tile); }
+        self.follower = Some(pet);
+    }
+
     pub(super) fn sprites(&self) -> impl Iterator<Item = Sprite<'_>> {
         let view = self.level.aligned_view();
+        let followers = self.follower.iter().chain(self.entities.values()
+            .filter_map(|entity| entity.follower.as_ref().map(|f| &f.pet)))
+            .filter_map(move |pet| {
+            let actor = pet.actor.as_ref()?;
+            let mut sprite = self.level.textures.actor(actor.pack,&actor.animation.clips[actor.clip],
+                actor.player.index,pet.position())?;
+            self.level.align_actor(&mut sprite,view);
+            Some(sprite)
+        });
         self.entities.iter().filter_map(move |(&id, entity)| {
             let (_, mut sprite) = entity.sprite(&self.level.textures)?;
             if matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc) {
@@ -781,16 +976,23 @@ impl Online {
                 sprite.tint = Color::new(1.0, 1.0, 0.72, 1.0);
             }
             Some(sprite)
-        })
+        }).chain(followers)
     }
 
     pub fn draw(&self, ui: &Ui, resources: &Resources, messages: &Messages, player_name: &str,
-                titles: (&str,&str), show_names: bool) {
+                titles: (&str,&str), show_names: bool, pet_name: Option<&str>) {
         clear_background(Color::from_rgba(20, 26, 36, 255));
         self.level.draw(self.actor.as_ref(), false, resources, Some(self));
         let view = self.level.aligned_view();
         let above = |p: ScreenPoint, height: f32| p.y - height * self.level.camera.zoom() - 6.0;
         let names = ui.text_layer();
+        if let (Some(pet),Some(name)) = (self.follower.as_ref(),pet_name.filter(|_| show_names)) {
+            if let Some(actor) = &pet.actor {
+                let p = self.level.actor_point(pet.position());
+                let y = above(p,actor.name_height.unwrap_or(48.0));
+                if y >= 0.0 && y <= screen_height()-42.0 { ui.name_label(name,p.x,y,WHITE,false); }
+            }
+        }
         if let Some(walker) = self.level.walker.as_ref().filter(|_| show_names) {
             let p = self.level.actor_point(walker.position());
             let height = self.actor.as_ref().and_then(|a| a.name_height).unwrap_or(48.0);
@@ -803,6 +1005,13 @@ impl Online {
         let mut labels = self.labels.borrow_mut();
         labels.clear();
         for (&id, entity) in &self.entities {
+            if let Some(f) = entity.follower.as_ref().filter(|_| show_names) {
+                if let Some(actor) = &f.pet.actor {
+                    let p = self.level.actor_point(f.pet.position());
+                    let y = above(p,actor.name_height.unwrap_or(48.0));
+                    if y >= 0.0 && y <= screen_height()-42.0 { ui.name_label(&f.name,p.x,y,WHITE,false); }
+                }
+            }
             let character = matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc);
             let p = if character { self.level.actor_point(entity.walker.position()) }
                 else { self.level.camera.project(entity.walker.position(), view) };

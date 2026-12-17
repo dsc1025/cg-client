@@ -547,7 +547,8 @@ impl Login {
                 self.desktop.update(input,connection,resources,world.stationary_tile(),audio,show_stats)
             };
             step.next("world");
-            world.update(dt, input, resources, effects, connection, &mut self.messages, panel_input)?;
+            world.update(dt, input, resources, effects, connection, &mut self.messages, panel_input,
+                self.desktop.pets.follower().map(|(image,_)| image))?;
             if world.ready() {
                 step.next("bag");
                 self.desktop.bag.prepare(resources,self.desktop.pets.equipment_slot());
@@ -700,7 +701,8 @@ impl Login {
             let themed = self.desktop.themed(ui);
             let ui = &themed;
             let name = self.roles.get(self.selected).map_or("", |role| role.name.as_str());
-            world.draw(ui, resources, &self.messages, name, self.desktop.status.map_titles(), self.desktop.show_names());
+            world.draw(ui, resources, &self.messages, name, self.desktop.status.map_titles(), self.desktop.show_names(),
+                self.desktop.pets.follower().map(|(_,name)| name));
             if !self.messages.modal() && self.state == State::Playing {
                 self.desktop.draw(ui,audio,resources);
             }

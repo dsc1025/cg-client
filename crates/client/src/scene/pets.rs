@@ -1,6 +1,7 @@
 use cg_core::{coords::Tile, resources::Resources};
 use super::bag::Bag;
-use crate::ui::PanelLayout;
+use crate::ui::{Edit, PanelLayout};
+use macroquad::miniquad::window;
 use macroquad::prelude::*;
 use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, clicked}};
@@ -12,6 +13,7 @@ struct Pet {
     values: [i32; 26],
     details: [Option<i32>; 19],
     skills: Vec<(usize, String, i32, u32)>,
+    can_walk: bool,
 }
 
 impl Pet {
@@ -56,13 +58,15 @@ pub struct Pets {
     pub open: bool,
     notice: String,
     pending: Option<(i32,f64)>,
+    rename: Option<Edit>,
+    name_sent: Option<(String,f64)>,
     abandoning: bool,
     detailed: bool,
     show_skills: bool,
     show_gear: bool,
 }
 
-const STATES: [&str;4] = ["休息","待命","出战","放出"];
+const STATES: [&str;4] = ["休息","待机","出战","放出"];
 
 fn panel() -> Rect {
     let w = (screen_width()-20.0).clamp(580.0,600.0);
@@ -74,8 +78,20 @@ fn abandon(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-102.0,state(p,0).y,102.0
 fn details(p: Rect) -> Rect { Rect::new(p.x+p.w-150.0,p.y+5.0,96.0,34.0) }
 fn equipment(p: Rect) -> Rect { Rect::new(details(p).x-84.0,p.y+5.0,76.0,34.0) }
 fn skills(p: Rect) -> Rect { Rect::new(equipment(p).x-84.0,p.y+5.0,76.0,34.0) }
+fn rename(p: Rect) -> Rect { Rect::new(skills(p).x-84.0,p.y+5.0,76.0,34.0) }
 
 impl Pets {
+    pub(super) fn editing(&self) -> bool { self.rename.is_some() }
+
+    fn cancel_rename(&mut self) {
+        if self.rename.take().is_some() { window::set_ime_enabled(false); }
+    }
+
+    pub(super) fn follower(&self) -> Option<(u32,&str)> {
+        let pet = self.slots.iter().flatten().find(|pet| pet.values[24] & 16 != 0)?;
+        Some((pet.values[1] as u32,pet.label()))
+    }
+
     pub(super) fn equipping(&self) -> bool {
         self.open && self.show_gear && self.slots[self.selected].is_some()
     }
@@ -112,6 +128,9 @@ impl Pets {
         let (id,body) = text.split_once(' ')?;
         let id = integer(id)?;
         if id == -1 && op == "IsSy" && body == "0" {
+            self.cancel_rename();
+            self.name_sent = None;
+            self.notice.clear();
             self.slots = Default::default();
             self.pending = None;
             self.abandoning = false;
@@ -135,16 +154,20 @@ impl Pets {
         } else if op == "OBee" {
             let mut fields = body.split_terminator('|');
             let mut skills = Vec::new();
+            let mut can_walk = false;
             while let Some(field) = fields.next() {
                 let index = field.parse::<usize>().ok()?;
                 if index >= 10 { return None; }
-                let name = fields.nth(1)?;
+                can_walk |= fields.next()? == "25600";
+                let name = fields.next()?;
                 let cost = fields.nth(1)?.parse().ok()?;
                 let flags = fields.nth(1)?.parse::<i32>().ok()? as u32;
                 fields.next()?;
                 skills.push((index, name.to_owned(), cost, flags));
             }
-            slot.as_mut()?.skills = skills;
+            let pet = slot.as_mut()?;
+            pet.skills = skills;
+            pet.can_walk = can_walk;
         } else {
             let mut fields = body.split_terminator('|');
             let mask = integer(fields.next()?)? as u32;
@@ -154,9 +177,20 @@ impl Pets {
                 if slot.is_none() && mask != 1 { return Some(()); }
                 Pet::apply(slot, if mask == 1 { u32::MAX } else { mask }, &mut fields)?;
                 let pet = slot.as_ref()?;
-                if i == self.selected && self.pending.is_some_and(|(n,_)| n == pet.values[24] & 15) {
+                if i == self.selected && (mask == 1 || mask & (1 << 24) != 0)
+                    && self.pending.is_some_and(|(n,_)| n == pet.values[24]) {
                     self.pending = None;
                     self.notice.clear();
+                }
+            }
+            if i == self.selected && (mask <= 1 || mask & (1 << 23) != 0) {
+                self.cancel_rename();
+                if let Some((expected,_)) = self.name_sent.take() {
+                    self.notice = match &self.slots[i] {
+                        Some(pet) if pet.title == expected => "宠物名称已更新".into(),
+                        Some(_) => "名称未按请求变更，请核对".into(),
+                        None => String::new(),
+                    };
                 }
             }
             if self.slots[self.selected].is_none() {
@@ -170,6 +204,7 @@ impl Pets {
     pub(super) fn bounds(&self) -> Rect { self.frame.place(panel()) }
 
     pub(super) fn hide(&mut self) {
+        self.cancel_rename();
         self.open = false;
         self.show_gear = false;
         self.abandoning = false;
@@ -177,6 +212,37 @@ impl Pets {
 
     pub fn update(&mut self, input: &FrameInput, connection: &Connection, tile: Option<Tile>, bag: &mut Bag, resources: &mut Resources) -> bool {
         let p = self.frame.place(panel());
+        if let Some(edit) = &mut self.rename {
+            if clicked(input,WindowFrame::close(p,1.0)) {
+                self.hide();
+            } else if clicked(input,abandon(p)) || input.keys_pressed.contains(&KeyCode::Escape) {
+                self.cancel_rename();
+                self.notice.clear();
+            } else {
+                edit.update(input,31);
+                if clicked(input,state(p,1)) { *edit = Edit::filled(String::new()); }
+                if clicked(input,state(p,0)) || (input.keys_pressed.contains(&KeyCode::Enter) && input.text.is_empty()) {
+                    let name = edit.value.trim();
+                    if name.len() > 31 || name.contains('|') || name.chars().any(char::is_control) {
+                        self.notice = "最多 31 个 UTF-8 字节，不能含竖线或控制符".into();
+                    } else {
+                        let field = name.replace('\\',"\\\\").replace(' ',"\\S");
+                        match connection.send(format!("ycX {} {field}",number(self.selected as i32))) {
+                            Ok(()) => {
+                                let expected = if self.slots[self.selected].as_ref().is_some_and(|pet| pet.name == name) {
+                                    String::new()
+                                } else { name.to_owned() };
+                                self.cancel_rename();
+                                self.name_sent = Some((expected,get_time()));
+                                self.notice = "等待改名确认".into();
+                            }
+                            Err(e) => self.notice = e,
+                        }
+                    }
+                }
+            }
+            return true;
+        }
         if self.abandoning {
             if clicked(input,WindowFrame::close(p,1.0)) {
                 self.hide();
@@ -190,6 +256,18 @@ impl Pets {
                 } else { self.notice = "请先站稳".into(); }
             }
             return true;
+        }
+        if clicked(input,rename(p)) && !self.show_gear {
+            if let Some(pet) = &self.slots[self.selected] {
+                if self.pending.is_some() || self.name_sent.is_some() { return true; }
+                if pet.values[21] == 0 { self.notice = "该宠物的名称已锁定".into(); }
+                else {
+                    self.rename = Some(Edit::filled(pet.title.clone()));
+                    self.notice.clear();
+                    window::set_ime_enabled(true);
+                }
+                return true;
+            }
         }
         if clicked(input,equipment(p)) && self.slots[self.selected].is_some() {
             self.show_gear = !self.show_gear;
@@ -215,19 +293,27 @@ impl Pets {
             self.hide();
             return true;
         }
+        if let Some((_,start)) = &self.name_sent {
+            if get_time()-*start < 6.0 { return p.contains(input.position.into()); }
+            self.name_sent = None;
+            self.notice = "改名未确认，请核对宠物名称".into();
+        }
         if let Some((_,start)) = self.pending {
             if get_time()-start < 6.0 { return p.contains(input.position.into()); }
             self.pending = None;
             self.notice = "状态未确认".into();
         }
-        if let Some(i) = crate::ui::list_selection(input,5,|i| row(p,i)) {
-            if self.slots[i].is_some() {
+        let clicked_pet = crate::ui::list_selection(input,5,|i| row(p,i));
+        if let Some(i) = clicked_pet {
+            if self.slots[i].is_none() { return true; }
+            if i != self.selected {
                 self.selected = i;
                 self.prepare_gear(bag,resources);
                 self.notice.clear();
+                return true;
             }
-        }
-        if self.equipping() {
+            if self.equipping() { bag.pet_gear.cancel(); }
+        } else if self.equipping() {
             bag.update_slots(input,connection,&self.gear_layout(),true);
             return p.contains(input.position.into());
         }
@@ -237,19 +323,41 @@ impl Pets {
             self.abandoning = true;
             return true;
         }
-        if let Some(i) = (0..4).find(|&i| clicked(input,state(p,i))) {
-            if pet.values[24] & 15 == i as i32 { return true; }
-            let mut states = self.slots.each_ref().map(|s| s.as_ref().map_or(0,|p| p.values[24]));
-            if i == 2 {
-                for s in &mut states { if *s & 15 == 2 { *s &= 16; } }
+        let current = pet.values[24] & 3;
+        let action = if clicked_pet.is_some() {
+            if current == 3 {
+                self.notice = "请先收回放出的宠物".into();
+                return true;
             }
-            states[self.selected] = i as i32 | (pet.values[24] & 16);
+            Some((current+1)%3)
+        } else if clicked(input,state(p,0)) {
+            Some(if current == 3 { 0 } else { 3 })
+        } else if clicked(input,state(p,1)) {
+            Some(4)
+        } else { None };
+        if let Some(i) = action {
+            let mut states = self.slots.each_ref().map(|s| s.as_ref().map_or(0,|p| p.values[24]));
+            if i == 4 {
+                let start = pet.values[24] & 16 == 0;
+                if start && !pet.can_walk { self.notice = "宠物尚未学会带宠物散步".into(); return true; }
+                if start && pet.values[15] < 60 { self.notice = "宠物忠诚度达到 60 才能散步".into(); return true; }
+                for s in &mut states { *s &= !16; }
+                if start {
+                    if states[self.selected] == 3 { states[self.selected] = 0; }
+                    states[self.selected] |= 16;
+                }
+            } else {
+                if i == 2 {
+                    for s in &mut states { if *s & 15 == 2 { *s &= 16; } }
+                }
+                states[self.selected] = if i == 3 { 3 } else { i | (pet.values[24] & 16) };
+            }
             if states.iter().filter(|&&s| matches!(s & 15,1|2)).count() > 3 {
-                self.notice = "待命与出战最多三只".into();
+                self.notice = "待机与出战最多三只".into();
             } else {
                 match connection.send(format!("LKQy {}",states.map(number).join(" "))) {
                     Ok(()) => {
-                        self.pending = Some((i as i32,get_time()));
+                        self.pending = Some((states[self.selected],get_time()));
                         self.notice = "等待确认".into();
                     }
                     Err(e) => self.notice = e,
@@ -260,6 +368,7 @@ impl Pets {
     }
 
     pub(super) fn tooltip(&self, ui: &Ui, bag: &Bag) {
+        if self.editing() || self.abandoning { return; }
         if self.equipping() { bag.gear_tooltip(ui,&self.gear_layout(),true); return; }
         let Some(pet) = &self.slots[self.selected] else { return };
         if self.detailed && !self.show_skills { return; }
@@ -281,12 +390,13 @@ impl Pets {
     pub fn draw(&self, ui: &Ui, bag: &Bag) {
         if !self.open { return; }
         let p = self.frame.place(panel());
-        self.frame.draw(ui,p,1.0,"宠物状态",284.0);
-        ui.button(skills(p),"技能",self.show_skills);
+        self.frame.draw(ui,p,1.0,"宠物状态",368.0);
+        if !self.editing() { ui.button(skills(p),"技能",self.show_skills); }
         for (i,slot) in self.slots.iter().enumerate() {
             if let Some(pet) = slot {
-                ui.formatted(format_args!("{:.5}  {}",pet.label(),STATES[(pet.values[24] & 3) as usize]),
-                    |label| ui.button(row(p,i),label,i==self.selected));
+                ui.formatted(format_args!("{:.5}  {}{}",pet.label(),STATES[(pet.values[24] & 3) as usize],
+                    if pet.values[24] & 16 != 0 { "·散步" } else { "" }),
+                    |label| ui.button_sized(row(p,i),label,i==self.selected,17));
             } else { ui.button(row(p,i),"空位",false); }
         }
         let Some(pet) = &self.slots[self.selected] else {
@@ -294,10 +404,23 @@ impl Pets {
             return;
         };
         let v = &pet.values;
-        if !self.abandoning { ui.button(equipment(p),"装备",self.show_gear); }
         let x = p.x+PADDING+210.0;
+        if let Some(edit) = &self.rename {
+            ui.label("变更宠物名字",x,p.y+88.0,20,SKYBLUE);
+            ui.label_fmt(format_args!("原名  {:.14}",pet.name),x,p.y+128.0,18,WHITE);
+            edit.draw(ui,Rect::new(x,p.y+148.0,p.x+p.w-PADDING-x,42.0),true,false);
+            ui.label_fmt(format_args!("{}/31 字节    留空恢复原名",edit.value.len()),x,p.y+218.0,16,LIGHTGRAY);
+            ui.label(&self.notice,p.x+PADDING,p.y+368.0,17,GOLD);
+            ui.button(state(p,0),"确认",true);
+            ui.button_sized(state(p,1),"清空",false,17);
+            ui.button(abandon(p),"取消",false);
+            return;
+        }
+        if !self.show_gear && !self.abandoning { ui.button(rename(p),"改名",false); }
+        if !self.abandoning { ui.button(equipment(p),"装备",self.show_gear); }
         ui.button(details(p),if self.detailed { "概况" } else { "详细" },false);
         if self.show_gear {
+            ui.label(&self.notice,p.x+PADDING,p.y+368.0,17,GOLD);
             bag.draw_slots(ui,&self.gear_layout(),true);
             return;
         }
@@ -306,9 +429,11 @@ impl Pets {
             ui.label_fmt(format_args!("放弃 {:.8}？其他人可能拾取！",pet.label()),p.x+116.0,p.y+406.0,16,GOLD);
             ui.button(abandon(p),"取消",false);
         } else {
-            for (i,label) in STATES.iter().enumerate() { ui.button(state(p,i),label,v[24]&15==i as i32); }
+            let outside = v[24]&15 == 3;
+            ui.button(state(p,0),if outside { "收回" } else { "放出" },outside);
+            ui.button(state(p,1),"散步",v[24]&16!=0);
             ui.label(&self.notice,p.x+PADDING,p.y+368.0,17,GOLD);
-            if self.pending.is_none() { ui.button(abandon(p),"放弃",false); }
+            if self.pending.is_none() && self.name_sent.is_none() { ui.button(abandon(p),"放弃",false); }
         }
         if self.show_skills {
             ui.label("宠物技能",x,p.y+CONTENT_TOP+15.0,18,SKYBLUE);

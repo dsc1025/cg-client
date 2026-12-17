@@ -121,7 +121,7 @@ impl Desktop {
     }
 
     pub fn modal(&self) -> bool { self.settings || !self.order.is_empty() }
-    pub fn editing(&self) -> bool { self.settings || self.bag.editing_gold() || self.status.editing() }
+    pub fn editing(&self) -> bool { self.settings || self.bag.editing_gold() || self.status.editing() || self.pets.editing() }
 
     fn toggle(&mut self, id: Panel) {
         if self.order.last() == Some(&id) {
@@ -209,6 +209,11 @@ impl Desktop {
         self.prefs.show_stats.get_or_insert(*show_stats);
         if self.settings { self.settings_input(input,audio,show_stats); return true; }
         self.pets.prepare_gear(&mut self.bag,resources);
+        if self.pets.editing() {
+            self.pets.update(input,connection,tile,&mut self.bag,resources);
+            if !self.pets.open { self.close(Panel::Pets); }
+            return true;
+        }
         if self.status.editing() {
             self.status.update(input,connection);
             if !self.status.open { self.close(Panel::Status); }

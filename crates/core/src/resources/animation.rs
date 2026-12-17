@@ -294,6 +294,14 @@ pub struct Playback {
 }
 
 impl Playback {
+    pub fn retarget_loop(&mut self, from: &Clip, to: &Clip) {
+        if from.frames.len() == to.frames.len() && from.frame_time == to.frame_time { return; }
+        let phase = (self.index as f32 + self.remainder / from.frame_time) / from.frames.len() as f32;
+        let frame = phase * to.frames.len() as f32;
+        self.index = (frame as usize).min(to.frames.len()-1);
+        self.remainder = frame.fract() * to.frame_time;
+    }
+
     pub fn step(&mut self, clip: &Clip, direction: i32) {
         self.index = (self.index as i32 + direction).rem_euclid(clip.frames.len() as i32) as usize;
         self.remainder = 0.0;
