@@ -8,6 +8,9 @@ use macroquad::prelude::*;
 use crate::render::sprite::{Layer, Sprite};
 use crate::render::texture;
 
+mod map_load;
+pub(super) use map_load::MapLoad;
+
 pub type Key = (usize, u64);
 
 #[derive(Clone, Copy, PartialEq, Eq)]

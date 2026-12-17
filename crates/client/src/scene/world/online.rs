@@ -167,7 +167,7 @@ impl Online {
         camera.focus(pos.center());
         let level = Level {
             map, walker: Some(Walker::new(pos)), camera, follow: true, hover: pos,
-            visible: Vec::new(), textures: Textures::default(),
+            visible: Vec::new(), textures: Textures::default(), loading: Some(MapLoad::default()),
         };
         let world = Self {
             level, cache, minimap, group, sequence, player, actor: actor(resources, image),
@@ -259,6 +259,7 @@ impl Online {
                 let [palette, _duration] = numbers(rest)?;
                 if resources.select_world_palette(palette) {
                     self.level.textures = Textures::default();
+                    if self.level.loading.is_some() { self.level.loading = Some(MapLoad::default()); }
                 }
             }
             "TeD" => self.name = rest.replace("\\z", "|").replace("\\c", ",").replace("\\y", "\\"),
@@ -430,7 +431,7 @@ impl Online {
         self.selected = None;
     }
 
-    pub fn ready(&self) -> bool { self.ready && self.warp.is_none() }
+    pub fn ready(&self) -> bool { self.ready && self.warp.is_none() && self.level.loading.is_none() }
 
     pub fn stationary_tile(&self) -> Option<Tile> {
         let walker = self.level.walker.as_ref()?;
@@ -524,7 +525,7 @@ impl Online {
         }
 
         step.next("map_prepare");
-        self.level.prepare(resources, self.actor.as_ref());
+        if self.ready { self.level.prepare(resources, self.actor.as_ref()); }
         if let (Some(actor), Some(walker)) = (&mut self.actor, &self.level.walker) {
             cache_name_height(actor, &self.level.textures, walker);
         }

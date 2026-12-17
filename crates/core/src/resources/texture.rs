@@ -19,6 +19,7 @@ impl Bitmap<'_> {
     }
 }
 
+#[derive(Clone)]
 pub struct Palette([[u8; 4]; 256]);
 
 impl Palette {
@@ -97,13 +98,11 @@ impl Graphic {
         let palette = selected.or(embedded.as_ref()).or(external).ok_or("Cannot read bin/pal/palet_00.cgp")?;
         let pixels = bitmap.pixels;
         let indices = &bitmap.data[..pixels];
-        let mut rgba = Vec::with_capacity(pixels * 4);
+        let mut rgba = Vec::with_capacity(pixels);
         for row in indices.chunks_exact(self.size.0 as usize).rev() {
-            for &index in row {
-                rgba.extend_from_slice(&palette.0[index as usize]);
-            }
+            rgba.extend(row.iter().map(|&index| palette.0[index as usize]));
         }
-        Ok(rgba)
+        Ok(rgba.into_flattened())
     }
 }
 

@@ -4,7 +4,7 @@ use cg_core::movement::Walker;
 use cg_core::resources::{Resources, animation::{Animation, Playback}, map::{Map, Picture}};
 use macroquad::prelude::*;
 
-use super::assets::{Effects, Textures};
+use super::assets::{Effects, MapLoad, Textures};
 use super::centered_text;
 use crate::input::FrameInput;
 use crate::render::sprite::{Layer, Sprite, draw_sprites};
@@ -122,6 +122,7 @@ struct Level {
     hover: Tile,
     visible: Vec<(Tile, Picture, Layer)>,
     textures: Textures,
+    loading: Option<MapLoad>,
 }
 
 fn viewport() -> ScreenPoint {
@@ -157,7 +158,7 @@ impl Level {
         camera.focus(spawn.unwrap_or(center).center());
         Self {
             map, walker: spawn.map(Walker::new), camera,
-            follow: true, hover: center, visible: Vec::new(), textures: Textures::default(),
+            follow: true, hover: center, visible: Vec::new(), textures: Textures::default(), loading: None,
         }
     }
 
@@ -191,9 +192,16 @@ impl Level {
                     let layer = if !object || pic.ground { Layer::Ground }
                         else if pic.footprint == (1,1) { Layer::Object }
                         else { Layer::Scenery(pic.footprint.0,pic.footprint.1) };
-                    self.textures.prepare(pic.key, resources);
+                    if self.loading.is_none() { self.textures.prepare(pic.key, resources); }
                     self.visible.push((tile, pic, layer));
                 }
+            }
+        }
+        if let Some(load) = &mut self.loading {
+            let keys = self.visible.iter().map(|(_, pic, _)| pic.key);
+            if !load.pending(self.map.id, resources, &mut self.textures, keys) {
+                self.loading = None;
+                for (_, pic, _) in &self.visible { self.textures.prepare(pic.key, resources); }
             }
         }
         if let Some(actor) = actor {

@@ -21,6 +21,7 @@ fn pack_family(name: &str) -> &str {
     }
 }
 
+#[derive(Clone)]
 pub struct GraphicPack {
     pub name: String,
     pub count: u64,
@@ -34,6 +35,23 @@ pub struct Graphic {
     pub anchor: (i32, i32),
     pub size: (u32, u32),
     pub bytes: Vec<u8>,
+}
+
+pub struct GraphicReader {
+    packs: Vec<(GraphicPack, Option<(File, File)>)>,
+    pub palette: Option<Palette>,
+}
+
+impl GraphicReader {
+    pub fn read(&mut self, pack: usize, row: u64) -> io::Result<Graphic> {
+        let (pack, files) = self.packs.get_mut(pack)
+            .ok_or_else(|| io::Error::other("Unknown graphic pack"))?;
+        if files.is_none() {
+            *files = Some((File::open(&pack.index)?, File::open(&pack.data)?));
+        }
+        let (index, data) = files.as_mut().unwrap();
+        pack.read_from(row, index, data)
+    }
 }
 
 #[derive(Default)]
@@ -166,6 +184,13 @@ impl Resources {
         &self.packs
     }
 
+    pub fn graphic_reader(&self) -> GraphicReader {
+        GraphicReader {
+            packs: self.packs.iter().map(|pack| (pack.clone(), None)).collect(),
+            palette: self.palettes.get(self.active_palette).map(|p| p.1.clone()),
+        }
+    }
+
     pub fn tile_index_bytes(&self) -> usize {
         self.tiles.as_ref().map_or(0, |tiles| tiles.capacity() * size_of::<(u32, map::Picture)>())
     }
@@ -219,17 +244,19 @@ impl Resources {
 
 impl GraphicPack {
     fn read(&self, row: u64) -> io::Result<Graphic> {
+        self.read_from(row, &mut File::open(&self.index)?, &mut File::open(&self.data)?)
+    }
+
+    fn read_from(&self, row: u64, index: &mut File, data: &mut File) -> io::Result<Graphic> {
         if row >= self.count {
             return Err(io::Error::other("Graphic row out of bounds"));
         }
-        let mut index = File::open(&self.index)?;
         index.seek(SeekFrom::Start(row * RECORD_SIZE))?;
         let mut record = [0; RECORD_SIZE as usize];
         index.read_exact(&mut record)?;
         let field = |i: usize| u32::from_le_bytes(record[i..i + 4].try_into().unwrap());
         let offset = field(4);
         let length = field(8) as usize;
-        let mut data = File::open(&self.data)?;
         if !(16..=CACHE_LIMIT).contains(&length)
             || u64::from(offset) + length as u64 > data.metadata()?.len()
         {
