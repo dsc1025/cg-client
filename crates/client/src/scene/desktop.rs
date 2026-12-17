@@ -196,15 +196,13 @@ impl Desktop {
     }
 
     pub fn update(&mut self,input:&FrameInput,connection:&Connection,resources:&mut Resources,
-                  tile:Option<Tile>,audio:&mut Audio,show_stats:&mut bool,player_image:u32) -> bool {
+                  tile:Option<Tile>,audio:&mut Audio,show_stats:&mut bool) -> bool {
         let key = |k| input.keys_pressed.contains(&k);
         let down = |k| input.keys_down.contains(&k);
         let ctrl = down(KeyCode::LeftControl) || down(KeyCode::RightControl);
         let shift = down(KeyCode::LeftShift) || down(KeyCode::RightShift);
         self.prefs.show_stats.get_or_insert(*show_stats);
         if self.settings { self.settings_input(input,audio,show_stats); return true; }
-        if self.bag.open || self.bag.gear.open || self.pets.equipping() { self.bag.prepare(resources); }
-        if self.bag.gear.open { self.bag.gear.view.prepare(resources,0,player_image); }
         self.pets.prepare_gear(&mut self.bag,resources);
         if self.status.editing() {
             self.status.update(input,connection);

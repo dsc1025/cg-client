@@ -73,6 +73,10 @@ impl Pets {
         self.open && self.show_gear && self.slots[self.selected].is_some()
     }
 
+    pub(super) fn equipment_slot(&self) -> Option<usize> {
+        self.equipping().then_some(self.selected)
+    }
+
     pub(super) fn prepare_gear(&self, bag: &mut Bag, resources: &mut Resources) {
         if self.equipping() {
             if let Some((_,image)) = self.equipment_info(self.selected) {

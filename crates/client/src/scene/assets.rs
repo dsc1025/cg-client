@@ -83,6 +83,12 @@ impl Textures {
         self.prepare_image(key, 0, resources);
     }
 
+    pub fn icon_cached(&mut self, key: Key) -> bool {
+        let Some(entry) = self.entries.get_mut(&(key,0)) else { return false };
+        if let Some(image) = entry { image.last_used = self.tick; }
+        true
+    }
+
     pub fn prepare_actor(&mut self, pack: usize, clip: &Clip, index: usize, resources: &mut Resources) {
         self.prepare_image((pack, clip.frames[index].row as u64), clip.palette, resources);
     }

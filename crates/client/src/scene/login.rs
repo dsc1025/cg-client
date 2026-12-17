@@ -523,9 +523,13 @@ impl Login {
                 world.minimap.toggle();
                 true
             } else {
-                self.desktop.update(input,connection,resources,world.stationary_tile(),audio,show_stats,world.player_image())
+                self.desktop.update(input,connection,resources,world.stationary_tile(),audio,show_stats)
             };
             world.update(dt, input, resources, effects, connection, &mut self.messages, panel_input)?;
+            if world.ready() {
+                self.desktop.bag.prepare(resources,self.desktop.pets.equipment_slot());
+                self.desktop.bag.gear.prepare_player(world,resources);
+            }
         } else if let State::ConfirmDelete(id) = self.state {
             let layout = roles::Layout::new();
             if layout.cancel_delete(input) {

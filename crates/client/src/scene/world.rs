@@ -30,26 +30,41 @@ pub(super) struct RolePreview {
     textures: Textures,
 }
 
-impl RolePreview {
+pub(super) struct GearPreview {
+    texture: Texture2D,
+    flags: u16,
+}
+
+impl GearPreview {
+    fn load(actor: &Actor, textures: &mut Textures, resources: &mut Resources) -> Option<Self> {
+        let clips = &actor.animation.clips;
+        let clip = clips.iter().find(|c| c.action == 0 && c.direction == 5)
+            .or_else(|| clips.iter().find(|c| c.action == 0))?;
+        if clip.frames.is_empty() { return None; }
+        textures.prepare_actor(actor.pack,clip,0,resources);
+        let frame = textures.actor_image(actor.pack,clip,0)?;
+        Some(Self { texture: frame.texture.clone(), flags: clip.flags })
+    }
+
+    pub fn pet(resources: &mut Resources, image: u32) -> Option<Self> {
+        let actor = online::actor(resources,image)?;
+        Self::load(&actor,&mut Textures::default(),resources)
+    }
+
     pub fn draw_in(&self, rect: Rect) {
-        let a = &self.actor;
-        let clip = &a.animation.clips[a.clip];
-        let Some(image) = self.textures.actor_image(a.pack,clip,a.player.index) else { return };
-        let size = image.texture.size();
+        let size = self.texture.size();
         let fit = size*(rect.w/size.x).min(rect.h/size.y).min(1.6);
-        draw_texture_ex(&image.texture,rect.x+(rect.w-fit.x)*0.5,rect.y+rect.h-fit.y,WHITE,
-            DrawTextureParams { dest_size: Some(fit), flip_x: clip.flags & 1 != 0,
-                flip_y: clip.flags & 2 != 0, ..Default::default() });
+        draw_texture_ex(&self.texture,rect.x+(rect.w-fit.x)*0.5,rect.y+rect.h-fit.y,WHITE,
+            DrawTextureParams { dest_size: Some(fit), flip_x: self.flags & 1 != 0,
+                flip_y: self.flags & 2 != 0, ..Default::default() });
     }
+}
 
+impl RolePreview {
     pub fn new(resources: &Resources, image: u32) -> Option<Self> {
-        Self::facing(resources,image,4)
-    }
-
-    pub fn facing(resources: &Resources, image: u32, direction: u16) -> Option<Self> {
         let mut actor = online::actor(resources,image)?;
         let clips = &actor.animation.clips;
-        actor.clip = clips.iter().position(|c| c.action == 0 && c.direction == direction)
+        actor.clip = clips.iter().position(|c| c.action == 0 && c.direction == 4)
             .or_else(|| clips.iter().position(|c| c.action == 0))?;
         if clips[actor.clip].frames.is_empty() { return None; }
         Some(Self { actor, textures: Textures::default() })

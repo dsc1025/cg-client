@@ -1,5 +1,5 @@
 use super::*;
-use crate::scene::{pets::Pets,world::RolePreview};
+use crate::scene::{pets::Pets,world::{GearPreview,Online}};
 
 const HUMAN: [(&str,usize,usize);8] = [
     ("头",1,0),("身体",0,2),("右手",0,1),("左手",2,1),
@@ -23,12 +23,21 @@ pub struct View {
     owner: usize,
     selected: Option<usize>,
     offset: usize,
-    preview: Option<RolePreview>,
+    preview: Option<GearPreview>,
     image: u32,
     notice: String,
 }
 
 impl Gear {
+    pub fn prepare_player(&mut self, world: &mut Online, resources: &mut Resources) {
+        let image = world.player_image();
+        if self.view.image != image {
+            self.view.reset();
+            self.view.image = image;
+            self.view.preview = world.gear_preview(resources);
+        }
+    }
+
     pub fn layout(&self) -> PanelLayout {
         let mut p = PanelLayout::centered(282.0,CONTENT_TOP+3.0*72.0+66.0+PADDING);
         p.bounds = self.frame.place(p.bounds);
@@ -59,8 +68,7 @@ impl View {
             self.reset();
             self.image = image;
             self.owner = owner;
-            self.preview = RolePreview::facing(resources,image,5);
-            if let Some(model) = &mut self.preview { model.update(resources,0.0); }
+            self.preview = GearPreview::pet(resources,image);
         }
     }
 

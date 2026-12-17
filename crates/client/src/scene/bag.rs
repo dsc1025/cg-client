@@ -57,6 +57,7 @@ pub struct Bag {
     pub(super) gear: gear::Gear,
     pub(super) pet_gear: gear::View,
     icons: Textures,
+    icons_pending: bool,
     pub open: bool,
     selected: Option<usize>,
     shortcuts: [Option<usize>; 3],
@@ -162,6 +163,7 @@ impl Bag {
                     changes.push((slot, item));
                 }
                 for (slot, item) in changes {
+                    if item.as_ref().is_some_and(|v| v.icon.is_some()) { self.icons_pending = true; }
                     if let Some(i) = pet {
                         self.gear_changed(i+1,slot);
                         self.pet_slots[i][slot] = item;
@@ -275,10 +277,19 @@ impl Bag {
         }
     }
 
-    pub(super) fn prepare(&mut self, resources: &mut Resources) {
-        self.icons.begin();
-        for item in self.slots.iter().chain(self.pet_slots.iter().flatten()).flatten() {
-            if let Some(key) = item.icon { self.icons.prepare(key, resources); }
+    pub(super) fn prepare(&mut self, resources: &mut Resources, pet: Option<usize>) {
+        if self.icons_pending {
+            self.icons.begin();
+            let backpack = &self.slots[FIRST..];
+            let equipped = &self.slots[..FIRST];
+            let visible_pet = pet.and_then(|i| self.pet_slots.get(i));
+            let priority = visible_pet.into_iter().flatten()
+                .chain(backpack.iter().filter(|_| self.open))
+                .chain(equipped.iter().filter(|_| self.gear.open));
+            let next = priority.chain(backpack).chain(equipped).chain(self.pet_slots.iter().flatten())
+                .flatten().filter_map(|item| item.icon).find(|&key| !self.icons.icon_cached(key));
+            self.icons_pending = next.is_some();
+            if let Some(key) = next { self.icons.prepare(key,resources); }
         }
         if self.targeting.is_some_and(|start| get_time()-start > 8.0) {
             self.targeting = None;
