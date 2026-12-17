@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cg_core::coords::WorldPoint;
 use cg_core::resources::{Resources, animation::Clip};
@@ -48,31 +49,55 @@ impl ImageEntry {
 
 #[derive(Default)]
 pub struct Textures {
-    entries: HashMap<Key, Option<ImageEntry>>,
+    entries: HashMap<(Key, u16), Option<ImageEntry>>,
     tick: u64,
     bytes: usize,
 }
 
+static TEXTURE_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+impl Drop for Textures {
+    fn drop(&mut self) {
+        TEXTURE_BYTES.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 impl Textures {
+    pub fn total_bytes() -> usize { TEXTURE_BYTES.load(Ordering::Relaxed) }
+
     pub fn begin(&mut self) {
         self.tick += 1;
         if self.bytes > 96 * 1024 * 1024 || self.entries.len() > 4096 {
+            let before = self.bytes;
             self.entries.retain(|_, entry| {
                 let Some(image) = entry else { return false };
                 if image.last_used + 1 >= self.tick { return true; }
                 self.bytes -= image.texture.width() as usize * image.texture.height() as usize * 4 + image.opaque.len();
                 false
             });
+            TEXTURE_BYTES.fetch_sub(before - self.bytes, Ordering::Relaxed);
         }
     }
 
     pub fn prepare(&mut self, key: Key, resources: &mut Resources) {
-        if let Some(entry) = self.entries.get_mut(&key) {
+        self.prepare_image(key, 0, resources);
+    }
+
+    pub fn prepare_actor(&mut self, pack: usize, clip: &Clip, index: usize, resources: &mut Resources) {
+        self.prepare_image((pack, clip.frames[index].row as u64), clip.palette, resources);
+    }
+
+    fn prepare_image(&mut self, key: Key, palette_id: u16, resources: &mut Resources) {
+        if let Some(entry) = self.entries.get_mut(&(key, palette_id)) {
             if let Some(image) = entry { image.last_used = self.tick; }
             return;
         }
+        let selected = resources.animation_palette(palette_id).unwrap_or_else(|error| {
+            log::warn!("Animation palette {palette_id}: {error}");
+            None
+        });
         let image = match resources.graphic(key.0, key.1) {
-            Ok((graphic, _, palette)) => match graphic.rgba(palette) {
+            Ok((graphic, _, palette)) => match graphic.animation_rgba(palette, selected.as_deref()) {
                 Ok(rgba) => {
                     let texture = texture::upload_rgba(graphic.size, &rgba);
                     let mut opaque = vec![0u8; rgba.len().div_ceil(32)];
@@ -80,6 +105,7 @@ impl Textures {
                         if pixel[3] != 0 { opaque[i / 8] |= 1 << (i % 8); }
                     }
                     self.bytes += rgba.len() + opaque.len();
+                    TEXTURE_BYTES.fetch_add(rgba.len() + opaque.len(), Ordering::Relaxed);
                     Some(ImageEntry {
                         texture,
                         opaque,
@@ -97,16 +123,21 @@ impl Textures {
                 None
             }
         };
-        self.entries.insert(key, image);
+        self.entries.insert((key, palette_id), image);
     }
 
     pub fn get(&self, key: Key) -> Option<&ImageEntry> {
-        self.entries.get(&key)?.as_ref()
+        self.entries.get(&(key, 0))?.as_ref()
+    }
+
+    pub fn actor_image(&self, pack: usize, clip: &Clip, index: usize) -> Option<&ImageEntry> {
+        let key = (pack, clip.frames[index].row as u64);
+        self.entries.get(&(key, clip.palette))?.as_ref()
     }
 
     pub fn actor(&self, pack: usize, clip: &Clip, index: usize, point: WorldPoint) -> Option<Sprite<'_>> {
         let frame = clip.frames[index];
-        let entry = self.get((pack, frame.row as u64))?;
+        let entry = self.actor_image(pack, clip, index)?;
         let mut sprite = entry.sprite(point, Layer::Object);
         sprite.anchor -= vec2(frame.dx as f32, frame.dy as f32) / sprite.size;
         sprite.flip = (clip.flags & 1 != 0, clip.flags & 2 != 0);

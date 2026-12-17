@@ -209,8 +209,7 @@ impl Battle {
                 .or_else(|| clips.iter().position(|c| c.direction==direction && c.action==0)).unwrap_or(0);
             if clip != actor.clip { actor.clip = clip; actor.player = Playback::default(); }
             actor.player.advance(&clips[clip],dt.min(0.1),true,|frame| effects.trigger(frame.sound()));
-            let frame = clips[clip].frames[actor.player.index];
-            self.textures.prepare((actor.pack,frame.row as u64),resources);
+            self.textures.prepare_actor(actor.pack,&clips[clip],actor.player.index,resources);
         }
     }
 

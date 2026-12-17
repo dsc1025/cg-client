@@ -4,6 +4,21 @@ use std::path::Path;
 
 use super::Graphic;
 
+struct Bitmap<'a> {
+    data: std::borrow::Cow<'a, [u8]>,
+    pixels: usize,
+}
+
+impl Bitmap<'_> {
+    fn palette(&self) -> Option<Palette> {
+        let colors = &self.data[self.pixels..];
+        if colors.is_empty() { return None; }
+        let mut palette = Palette([[0; 4]; 256]);
+        palette.set_bgr(0, colors);
+        Some(palette)
+    }
+}
+
 pub struct Palette([[u8; 4]; 256]);
 
 impl Palette {
@@ -35,7 +50,7 @@ impl Palette {
 }
 
 impl Graphic {
-    pub fn rgba(&self, external: Option<&Palette>) -> Result<Vec<u8>, &'static str> {
+    fn bitmap(&self) -> Result<Bitmap<'_>, &'static str> {
         let header = self.bytes.get(..16).ok_or("Short RD header")?;
         let version = header[2];
         if version > 3 {
@@ -60,23 +75,30 @@ impl Graphic {
             }
         }
         let expected = pixels + palette_len;
-        let decoded;
         let data = if version & 1 == 1 {
-            decoded = expand(input, expected)?;
-            decoded.as_slice()
+            std::borrow::Cow::Owned(expand(input, expected)?)
         } else {
-            input.get(..expected).ok_or("Short RD bitmap")?
+            std::borrow::Cow::Borrowed(input.get(..expected).ok_or("Short RD bitmap")?)
         };
-        let (indices, colors) = data.split_at(pixels);
-        let mut embedded = Palette([[0; 4]; 256]);
-        let palette = if colors.is_empty() {
-            external.ok_or("Cannot read bin/pal/palet_00.cgp")?
-        } else {
-            embedded.set_bgr(0, colors);
-            &embedded
-        };
+        Ok(Bitmap { data, pixels })
+    }
+
+    pub(super) fn embedded_palette(&self) -> Result<Palette, &'static str> {
+        self.bitmap()?.palette().ok_or("Missing animation palette")
+    }
+
+    pub fn rgba(&self, external: Option<&Palette>) -> Result<Vec<u8>, &'static str> {
+        self.animation_rgba(external, None)
+    }
+
+    pub fn animation_rgba(&self, external: Option<&Palette>, selected: Option<&Palette>) -> Result<Vec<u8>, &'static str> {
+        let bitmap = self.bitmap()?;
+        let embedded = bitmap.palette();
+        let palette = selected.or(embedded.as_ref()).or(external).ok_or("Cannot read bin/pal/palet_00.cgp")?;
+        let pixels = bitmap.pixels;
+        let indices = &bitmap.data[..pixels];
         let mut rgba = Vec::with_capacity(pixels * 4);
-        for row in indices.chunks_exact(width as usize).rev() {
+        for row in indices.chunks_exact(self.size.0 as usize).rev() {
             for &index in row {
                 rgba.extend_from_slice(&palette.0[index as usize]);
             }

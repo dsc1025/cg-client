@@ -1,68 +1,13 @@
-use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
+use std::{fs, io, path::{Path, PathBuf}};
 use macroquad::prelude::*;
-use cg_core::{coords::Tile, movement::Walker, resources::{Resources, map::{Map, Picture}}};
+use cg_core::{coords::Tile, movement::Walker, resources::map::Map};
 use crate::{input::FrameInput, render::texture::upload_rgba, ui::{Ui, WindowFrame, clicked}};
 
 const W: usize = 320;
 const H: usize = 240;
 const ROAD: [u8; 4] = [231, 218, 190, 255];
-const GREENERY: [u8; 4] = [126, 170, 98, 255];
-const TREES: [u8; 4] = [77, 132, 73, 255];
-const WATER: [u8; 4] = [85, 160, 205, 255];
-const BUILDING: [u8; 4] = [179, 105, 76, 255];
+const BLOCKED: [u8; 4] = [67, 85, 99, 255];
 const DARK: [u8; 4] = [19, 31, 43, 255];
-
-#[derive(Clone, Copy, PartialEq)]
-enum Surface { Neutral, Green, Blue }
-
-fn classify_automap(map: &Map, rgb: &[u8]) -> Vec<Surface> {
-    let raw: Vec<_> = rgb.chunks_exact(3).map(|p| {
-        let (r,g,b) = (i32::from(p[0]),i32::from(p[1]),i32::from(p[2]));
-        if g > b+16 && g+8 > r && r+g > 2*b+30 { Surface::Green }
-        else if b > r+32 && b > g+12 && g > r+12 { Surface::Blue }
-        else { Surface::Neutral }
-    }).collect();
-    let mut result = raw.clone();
-    let w = map.width as usize;
-    for y in 1..map.height as usize-1 {
-        for x in 1..w-1 {
-            let i = y*w+x;
-            let mut votes = [0u8;3];
-            for row in [i-w,i,i+w] {
-                for &surface in &raw[row-1..=row+1] {
-                    votes[surface as usize] += 1;
-                }
-            }
-            if votes[Surface::Green as usize] >= 5 { result[i] = Surface::Green; }
-            else if votes[Surface::Blue as usize] >= 5 { result[i] = Surface::Blue; }
-            else if votes[raw[i] as usize] <= 2 { result[i] = Surface::Neutral; }
-        }
-    }
-    result
-}
-
-fn terrain(rgba: &[u8], size: (u32,u32), pic: &Picture, raised: bool) -> Option<[u8;4]> {
-    let [left,top,w,h] = pic.crop.unwrap_or([0,0,size.0 as u16,size.1 as u16]).map(usize::from);
-    let stride = size.0 as usize;
-    if left+w > stride || top+h > size.1 as usize { return None; }
-    let (mut green,mut blue,mut count) = (0,0,0);
-    for y in (top..top+h).step_by((h/24).max(1)) {
-        for x in (left..left+w).step_by((w/24).max(1)) {
-            let i = (y*stride+x)*4;
-            let (r,g,b) = (rgba[i] as i32,rgba[i+1] as i32,rgba[i+2] as i32);
-            if rgba[i+3] < 128 || r.max(g).max(b) < 40 { continue; }
-            count += 1;
-            if g > b+16 && g+8 > r && r+g > 2*b+30 { green += 1; }
-            if b > r+22 && b+12 > g && g > r+6 { blue += 1; }
-        }
-    }
-    if count == 0 { return None; }
-    Some(if green*3 >= count && green > blue {
-        if raised { TREES } else { GREENERY }
-    } else if raised { BUILDING }
-    else if blue*3 >= count { WATER }
-    else { ROAD })
-}
 
 pub(in crate::scene) struct MiniMap {
     open: bool,
@@ -78,11 +23,9 @@ pub(in crate::scene) struct MiniMap {
     redraw: bool,
     texture: Option<Texture2D>,
     pixels: Vec<[u8;4]>,
-    samples: Vec<[u16;4]>,
+    samples: Vec<u16>,
     sample_zoom: i32,
     colors: Vec<[u8;4]>,
-    automap: Option<Vec<Surface>>,
-    terrain: HashMap<(u16,bool,bool), [u8;4]>,
 }
 
 fn merge(path: &Path, seen: &mut [u8]) -> io::Result<()> {
@@ -100,9 +43,12 @@ fn merge(path: &Path, seen: &mut [u8]) -> io::Result<()> {
 }
 
 impl MiniMap {
-    pub fn new(map: &Map, path: Option<PathBuf>, automap: Option<Vec<u8>>) -> Self {
-        let automap = automap.filter(|rgb| rgb.len() == map.cells.len()*3)
-            .map(|rgb| classify_automap(map, &rgb));
+    pub fn buffer_bytes(&self) -> usize {
+        self.seen.capacity() + self.samples.capacity() * size_of::<u16>()
+            + (self.colors.capacity() + self.pixels.capacity()) * size_of::<[u8;4]>()
+    }
+
+    pub fn new(map: &Map, path: Option<PathBuf>) -> Self {
         let mut seen = vec![0; map.cells.len().div_ceil(8)];
         if let Some(file) = &path {
             if let Err(e) = merge(file, &mut seen) { log::warn!("Cannot read exploration: {e}"); }
@@ -111,7 +57,7 @@ impl MiniMap {
             zoom: 4, center: None, drag: None,
             path, seen, last_tile: None, dirty: false, next_save: 0.0, redraw: true,
             texture: None, pixels: Vec::new(), samples: Vec::new(), sample_zoom: 0,
-            colors: Vec::new(), automap, terrain: HashMap::new() }
+            colors: Vec::new() }
     }
 
     pub fn inherit(&mut self, old: &Self) {
@@ -144,17 +90,12 @@ impl MiniMap {
         }
     }
 
-    pub fn palette_changed(&mut self) {
-        self.terrain.clear();
-        self.redraw = true;
-    }
-
     pub fn changed(&mut self) {
         self.last_tile = None;
         self.redraw = true;
     }
 
-    pub fn update(&mut self, map: &Map, pos: Tile, resources: &mut Resources) {
+    pub fn update(&mut self, map: &Map, pos: Tile) {
         if self.last_tile != Some(pos) {
             self.last_tile = Some(pos);
             if self.center.is_none() { self.redraw = true; }
@@ -185,7 +126,6 @@ impl MiniMap {
         let colors = &mut self.colors;
         colors.resize(side*side, DARK);
         colors.fill(DARK);
-        let mut missing = HashMap::new();
         for dy in -radius..=radius {
             for dx in -radius..=radius {
                 let tile = Tile { x: center.x+dx, y: center.y+dy };
@@ -193,57 +133,11 @@ impl MiniMap {
                 let c = &map.cells[i];
                 if self.seen[i/8] & (1 << (i%8)) == 0 || c.flags & 0xc000 != 0xc000 { continue; }
                 let k = (dy+radius) as usize*side + (dx+radius) as usize;
-                if let Some(surfaces) = &self.automap {
-                    colors[k] = match surfaces[i] {
-                        _ if c.exit => ROAD,
-                        Surface::Green if c.walkable => GREENERY,
-                        Surface::Green => TREES,
-                        Surface::Blue if !c.walkable => WATER,
-                        _ if c.walkable => ROAD,
-                        _ => BUILDING,
-                    };
-                    continue;
-                }
-                let object = (c.object,true);
-                let key = if map.pictures.contains_key(&object) && !c.exit { object } else { (c.ground,false) };
-                if let Some(pic) = map.pictures.get(&key) {
-                    let raised = key.1 && !pic.ground && (!c.walkable || pic.size.1 > 48);
-                    let variant = (key.0,key.1,raised);
-                    if let Some(&color) = self.terrain.get(&variant) {
-                        colors[k] = color;
-                    } else {
-                        missing.entry(pic.key).or_insert_with(Vec::new).push((k,variant,pic));
-                    }
-                } else if c.walkable || c.exit { colors[k] = ROAD; }
+                colors[k] = if c.walkable || c.exit { ROAD } else { BLOCKED };
             }
         }
-        for ((pack,row), tiles) in missing {
-            let decoded = resources.graphic(pack,row).ok().and_then(|(image,_,palette)| {
-                image.rgba(palette).ok().map(|rgba| (rgba,image.size))
-            });
-            for (k,variant,pic) in tiles {
-                colors[k] = *self.terrain.entry(variant).or_insert_with(|| {
-                    decoded.as_ref().and_then(|(rgba,size)| terrain(rgba,*size,pic,variant.2))
-                        .unwrap_or(if variant.2 { BUILDING } else { ROAD })
-                });
-            }
-        }
-        self.pixels.resize(W*H, DARK);
-        for (pixel, &[a,b,c,d]) in self.pixels.iter_mut().zip(&self.samples) {
-            let first = colors[a as usize];
-            if a == b && a == c && a == d {
-                *pixel = first;
-                continue;
-            }
-            let (second,third,last) = (colors[b as usize],colors[c as usize],colors[d as usize]);
-            if first == second && first == third && first == last {
-                *pixel = first;
-            } else {
-                for i in 0..3 {
-                    pixel[i] = ((first[i] as u16 + second[i] as u16 + third[i] as u16 + last[i] as u16)/4) as u8;
-                }
-            }
-        }
+        self.pixels.clear();
+        self.pixels.extend(self.samples.iter().map(|&i| colors[i as usize]));
         let pixels = self.pixels.as_flattened();
         if let Some(texture) = &self.texture {
             texture.update_from_bytes(W as u32,H as u32,pixels);
@@ -258,22 +152,13 @@ impl MiniMap {
         self.samples.clear();
         self.samples.reserve(W*H);
         let zoom = self.zoom as f32;
-        let sample = |u: f32, v: f32| {
-            let x = ((u-v)*0.5).round() as i32 + radius;
-            let y = ((u+v)*0.5).round() as i32 + radius;
-            (y as usize*side+x as usize) as u16
-        };
-        let du = 0.25/zoom;
-        let dv = du/0.75;
         for y in 0..H {
             let v = (y as f32+0.5-H as f32/2.0)/(zoom*0.75);
             for x in 0..W {
                 let u = (x as f32+0.5-W as f32/2.0)/zoom;
-                let a = sample(u-du,v-dv);
-                let b = sample(u+du,v-dv);
-                let c = sample(u-du,v+dv);
-                let d = sample(u+du,v+dv);
-                self.samples.push([a,b,c,d]);
+                let x = ((u-v)*0.5).round() as i32 + radius;
+                let y = ((u+v)*0.5).round() as i32 + radius;
+                self.samples.push((y as usize*side + x as usize) as u16);
             }
         }
         self.sample_zoom = self.zoom;

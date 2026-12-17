@@ -21,6 +21,9 @@ pub struct Audio {
     pending: Option<(Channel, usize, bool)>,
     preview: Option<Sound>,
     cache: HashMap<u16, Option<Sound>>,
+    music_bytes: u64,
+    preview_bytes: u64,
+    effect_bytes: u64,
     pub status: String,
 }
 
@@ -67,6 +70,7 @@ impl Audio {
         Self {
             config, music, effects, ids, track: None, pending: None,
             preview: None, cache: HashMap::new(), status: String::new(),
+            music_bytes: 0, preview_bytes: 0, effect_bytes: 0,
         }
     }
 
@@ -111,13 +115,19 @@ impl Audio {
         self.pending = Some((channel, index, repeat));
     }
 
+    pub fn decoded_bytes(&self) -> (u64, u64) {
+        (self.music_bytes, self.effect_bytes + self.preview_bytes)
+    }
+
     fn stop_music(&mut self) {
+        self.music_bytes = 0;
         if let Some((_, sound)) = self.track.take() {
             stop_sound(&sound);
         }
     }
 
     fn stop_preview(&mut self) {
+        self.preview_bytes = 0;
         self.pending = None;
         if let Some(sound) = self.preview.take() {
             stop_sound(&sound);
@@ -171,12 +181,18 @@ impl Audio {
         let Some((channel, index, looped)) = self.pending.take() else { return };
         let Some(path) = self.files(channel).get(index) else { return };
         match load(path).await {
-            Ok(sound) => {
+            Ok((sound, bytes)) => {
                 play_sound(&sound, PlaySoundParams { looped, volume: self.gain(channel) });
                 self.status = (if looped { "Looping" } else { "Played once" }).into();
                 match channel {
-                    Channel::Music => self.track = Some((index, sound)),
-                    Channel::Effect => self.preview = Some(sound),
+                    Channel::Music => {
+                        self.track = Some((index, sound));
+                        self.music_bytes = bytes;
+                    }
+                    Channel::Effect => {
+                        self.preview = Some(sound);
+                        self.preview_bytes = bytes;
+                    }
                 }
             }
             Err(error) => {
@@ -190,7 +206,11 @@ impl Audio {
         let volume = self.gain(Channel::Effect);
         if volume == 0.0 { return; }
         if !self.cache.contains_key(&id) {
-            let sound = load(path).await.map_err(|e| log::warn!("{}: {e}", path.display())).ok();
+            let sound = load(path).await.map_err(|e| log::warn!("{}: {e}", path.display())).ok()
+                .map(|(sound, bytes)| {
+                    self.effect_bytes += bytes;
+                    sound
+                });
             self.cache.insert(id, sound);
         }
         if let Some(Some(sound)) = self.cache.get(&id) {
@@ -199,7 +219,7 @@ impl Audio {
     }
 }
 
-async fn load(path: &Path) -> Result<Sound, String> {
+async fn load(path: &Path) -> Result<(Sound, u64), String> {
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     let mut cursor = std::io::Cursor::new(&bytes);
     let reader = hound::WavReader::new(&mut cursor).map_err(|e| e.to_string())?;
@@ -212,5 +232,8 @@ async fn load(path: &Path) -> Result<Sound, String> {
     {
         return Err("Unsupported or truncated PCM WAV".into());
     }
-    load_sound_from_bytes(&bytes).await.map_err(|error| error.to_string())
+    // quad-snd mixes stereo f32 frames at 44.1 kHz.
+    let frames = samples / u64::from(spec.channels) * 44_100 / u64::from(spec.sample_rate);
+    let sound = load_sound_from_bytes(&bytes).await.map_err(|error| error.to_string())?;
+    Ok((sound, frames * 8))
 }

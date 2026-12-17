@@ -106,15 +106,6 @@ impl Resources {
             .is_some_and(|s| s.eq_ignore_ascii_case(&name))).cloned()
     }
 
-    pub fn automap(&self, id: u32, width: i32, height: i32) -> Option<Vec<u8>> {
-        if width <= 0 || height <= 0 { return None; }
-        let size = (width as usize).checked_mul(height as usize)?.checked_mul(3)?;
-        let name = format!("{id}.aut");
-        let (path, _) = self.files.iter().find(|(p, len)| **len == size as u64 &&
-            p.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(&name)))?;
-        fs::read(path).ok().filter(|bytes| bytes.len() == size)
-    }
-
     pub fn empty_map(&self, id: u32, width: i32, height: i32) -> Map {
         let cuts = self.map_cut(id).and_then(|path| fs::read(path).ok()).filter(|b| valid_cut(b));
         Map { id, width, height, cells: vec![Cell::default(); width as usize * height as usize],
@@ -129,6 +120,13 @@ impl Resources {
     fn ensure_tiles(&mut self) -> io::Result<()> {
         if self.tiles.is_none() {
             let mut tiles = TileIndex::new();
+            let palettes: std::collections::HashSet<_> = self.palette_serials.iter().copied().collect();
+            let priorities: Vec<_> = self.packs.iter().map(|source| {
+                let family = super::pack_family(&source.name);
+                ["GraphicInfo", "GraphicInfoEx", "GraphicInfoV2", "GraphicInfoV3",
+                 "GraphicInfo_PUK2", "GraphicInfo_PUK3", "GraphicInfo_Joy",
+                 "GraphicInfo_Joy_EX", "GraphicInfo_Joy_CH1"].iter().position(|&s| s == family)
+            }).collect();
             for (pack, source) in self.packs.iter().enumerate() {
                 let bytes = fs::read(&source.index)?;
                 for (row, entry) in bytes.chunks_exact(40).enumerate() {
@@ -137,7 +135,7 @@ impl Resources {
                         || !(1..=4096).contains(&dword(entry, 24)) {
                         continue;
                     }
-                    tiles.entry(serial).or_insert(Picture {
+                    let picture = Picture {
                         key: (pack, row as u64),
                         crop: None,
                         offset: (dword(entry, 12) as i32, dword(entry, 16) as i32),
@@ -145,7 +143,17 @@ impl Resources {
                         ground: entry[31] == 1,
                         footprint: (entry[28].max(1), entry[29].max(1)),
                         passage: entry[30] & 3,
-                    });
+                    };
+                    tiles.entry(serial).and_modify(|old| {
+                        let portrait = match serial {
+                            30000..=97000 => serial % 1000 == 0,
+                            200000..=204175 | 205000..=205575 | 241400..=242775 | 270000..=270175 => serial % 25 == 0,
+                            _ => false,
+                        };
+                        if (portrait || palettes.contains(&serial)) && priorities[pack] >= priorities[old.key.0] {
+                            *old = picture;
+                        }
+                    }).or_insert(picture);
                 }
             }
             self.tiles = Some(tiles);
@@ -276,6 +284,12 @@ fn picture(tiles: &TileIndex, cuts: Option<&[u8]>, id: u16, object: bool) -> Opt
 }
 
 impl Map {
+    pub fn storage_bytes(&self) -> usize {
+        self.cells.capacity() * size_of::<Cell>()
+            + self.pictures.capacity() * size_of::<((u16, bool), Picture)>()
+            + self.cuts.as_ref().map_or(0, Vec::capacity)
+    }
+
     pub fn index(&self, tile: Tile) -> Option<usize> {
         if tile.x < 0 || tile.y < 0 || tile.x >= self.width || tile.y >= self.height {
             return None;

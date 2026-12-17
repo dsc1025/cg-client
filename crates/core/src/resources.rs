@@ -13,6 +13,14 @@ const RECORD_SIZE: u64 = 40;
 const CACHE_LIMIT: usize = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 256;
 
+fn pack_family(name: &str) -> &str {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    match stem.rsplit_once('_') {
+        Some((family, version)) if !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()) => family,
+        _ => stem,
+    }
+}
+
 pub struct GraphicPack {
     pub name: String,
     pub count: u64,
@@ -31,6 +39,8 @@ pub struct Graphic {
 #[derive(Default)]
 pub struct Resources {
     palettes: Vec<(String, Palette)>,
+    palette_serials: Vec<u32>,
+    animation_palettes: BTreeMap<u16, Option<std::sync::Arc<Palette>>>,
     active_palette: usize,
     pub animations: Vec<animation::Archive>,
     pub maps: Vec<map::MapFile>,
@@ -82,6 +92,7 @@ impl Resources {
             });
         }
         resources.select_palette("palet_00.cgp");
+        resources.palette_serials = animation::palette_serials(root);
         resources.animations = animation::archives(&resources);
         resources.maps = map::catalog(&resources, &maps);
         for id in (101..=118).chain(133..=140).chain(251..=260) {
@@ -153,6 +164,10 @@ impl Resources {
         &self.packs
     }
 
+    pub fn tile_index_bytes(&self) -> usize {
+        self.tiles.as_ref().map_or(0, |tiles| tiles.capacity() * size_of::<(u32, map::Picture)>())
+    }
+
     pub fn cache_usage(&self) -> (usize, usize) {
         (self.cache.len(), self.cached_bytes)
     }
@@ -160,6 +175,21 @@ impl Resources {
     pub fn clear_cache(&mut self) {
         self.cache.clear();
         self.cached_bytes = 0;
+    }
+
+    pub fn animation_palette(&mut self, index: u16) -> io::Result<Option<std::sync::Arc<Palette>>> {
+        let Some(&serial) = self.palette_serials.get(index as usize) else { return Ok(None) };
+        if serial == 0 { return Ok(None); }
+        if let Some(cached) = self.animation_palettes.get(&index) {
+            return Ok(cached.clone());
+        }
+        let result = (|| {
+            let picture = self.picture_by_serial(serial)?.ok_or_else(|| io::Error::other("Missing palette picture"))?;
+            let (graphic, _, _) = self.graphic(picture.key.0, picture.key.1)?;
+            graphic.embedded_palette().map(std::sync::Arc::new).map_err(io::Error::other)
+        })();
+        self.animation_palettes.insert(index, result.as_ref().ok().cloned());
+        result.map(Some)
     }
 
     pub fn graphic(&mut self, pack: usize, row: u64) -> io::Result<(&Graphic, bool, Option<&Palette>)> {

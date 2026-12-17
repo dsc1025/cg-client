@@ -5,7 +5,11 @@ use macroquad::miniquad::window;
 mod points;
 
 const PAGE: usize = 14;
-const ENABLED_EXTRA: usize = 2;
+// Third page: zero-based slot, character image, portrait serial.
+const EXTRA: [(usize,u32,u32);8] = [
+    (0,105502,205000), (1,105527,205100), (2,104402,205200), (3,104432,205300),
+    (4,104462,205400), (5,104492,205500), (6,120102,270000), (10,120126,270100),
+];
 const BASE: [u32;PAGE] = [
     100002,100027,100052,100077,100102,100127,100152,
     100252,100277,100302,100327,100352,100377,100402,
@@ -31,7 +35,7 @@ impl Choice {
         let base = match self.model / PAGE {
             0 => BASE[self.model] + if self.alternate { 5000 } else { 0 },
             1 => BASE[self.model-PAGE]+6000,
-            _ => 105502+25*(self.model-2*PAGE) as u32,
+            _ => EXTRA[self.model-2*PAGE].1,
         };
         base+6*self.color as u32
     }
@@ -44,7 +48,7 @@ impl Choice {
             0 => 202800+100*i as u32+25*color,
             1 if trial < 7 => EARLY_SECOND_PAGE[i]+25*color,
             1 => 241400+100*i as u32+25*color,
-            _ => 205000+100*i as u32+25*color,
+            _ => EXTRA[i].2+25*color,
         }
     }
 
@@ -105,10 +109,18 @@ impl Creation {
 
     fn count(&self) -> usize {
         match self.trial {
-            8 => 2*PAGE+ENABLED_EXTRA,
+            8 => 2*PAGE+EXTRA.len(),
             5..=7 => 2*PAGE,
             _ => PAGE,
         }
+    }
+
+    fn model_at(&self, page: usize, slot: usize) -> Option<usize> {
+        let index = if page == 2 {
+            EXTRA.iter().position(|entry| entry.0 == slot)?
+        } else { slot };
+        let model = page*PAGE+index;
+        (model < self.count()).then_some(model)
     }
 
     pub fn active(&self) -> bool { self.place.is_some() }
@@ -123,13 +135,11 @@ impl Creation {
     }
 
     fn load(&mut self, resources: &mut Resources, page_changed: bool) {
-        let start = self.choice.model/PAGE*PAGE;
-        let count = self.count();
+        let page = self.choice.model/PAGE;
         let trial = self.trial;
         if page_changed {
             self.faces = std::array::from_fn(|i| {
-                let model = start+i;
-                if model >= count { return None; }
+                let model = self.model_at(page,i)?;
                 Choice { model, ..Default::default() }.portrait(resources,trial)
             });
         }
@@ -186,7 +196,7 @@ impl Creation {
         } else if key(KeyCode::Right) {
             self.choice.model = (old.model+1)%count;
         } else if let Some(i) = layout.faces.iter().position(|r| clicked(input,*r)) {
-            if page*PAGE+i < count { self.choice.model = page*PAGE+i; }
+            if let Some(model) = self.model_at(page,i) { self.choice.model = model; }
         } else if page == 0 && self.trial >= 5 {
             if let Some(i) = layout.styles.iter().position(|r| clicked(input,*r)) {
                 self.choice.alternate = i == 1;
@@ -240,8 +250,9 @@ impl Creation {
             }
         };
         for (i,r) in layout.faces.iter().enumerate() {
-            let model = page*PAGE+i;
-            if model < count { portrait(*r,&self.faces[i],model == self.choice.model); }
+            if let Some(model) = self.model_at(page,i) {
+                portrait(*r,&self.faces[i],model == self.choice.model);
+            }
         }
         if page == 0 && self.trial >= 5 {
             ui.button_sized(layout.styles[0],"造型一",!self.choice.alternate,16);

@@ -41,7 +41,7 @@ impl Entity {
         if let Some(actor) = &self.actor {
             let clip = &actor.animation.clips[actor.clip];
             let frame = actor.player.index;
-            let image = textures.get((actor.pack, clip.frames[frame].row as u64))?;
+            let image = textures.actor_image(actor.pack, clip, frame)?;
             Some((image, textures.actor(actor.pack, clip, frame, pos)?))
         } else {
             let image = textures.get(self.picture?.key)?;
@@ -115,6 +115,10 @@ fn packet(op: &str, fields: &[i32]) -> String {
 }
 
 impl Online {
+    pub(in crate::scene) fn map_bytes(&self) -> (usize, usize) {
+        (self.level.map.storage_bytes(), self.minimap.buffer_bytes())
+    }
+
     pub fn new(text: &str, player: i32, image: u32, resources: &mut Resources, audio: &mut Audio,
                connection: &Connection, server: &str, account: &str, role: i32) -> Result<Self, String> {
         let header = numbers(text)?;
@@ -124,8 +128,7 @@ impl Online {
             || floor < 0 || !(0..6).contains(&group) { return Err("地图尺寸或坐标无效".into()); }
         let art = if extended != 0 && source > 0 { source } else { floor } as u32;
         let (cache, map) = map_cache::MapCache::open(server, &header, resources, art);
-        let automap = if extended != 0 { resources.automap(art, width, height) } else { None };
-        let minimap = MiniMap::new(&map, map_cache::exploration_path(server,&header,account,role), automap);
+        let minimap = MiniMap::new(&map, map_cache::exploration_path(server,&header,account,role));
         let pos = Tile { x, y };
         let mut camera = Camera::default();
         camera.focus(pos.center());
@@ -221,7 +224,6 @@ impl Online {
                 let [palette, _duration] = numbers(rest)?;
                 if resources.select_world_palette(palette) {
                     self.level.textures = Textures::default();
-                    self.minimap.palette_changed();
                 }
             }
             "TeD" => self.name = rest.replace("\\z", "|").replace("\\c", ",").replace("\\y", "\\"),
@@ -458,7 +460,7 @@ impl Online {
             walker.update_online(dt, WALK_INTERVAL as f32);
         }
         let tile = walker.tile;
-        if self.ready { self.minimap.update(&self.level.map, tile, resources); }
+        if self.ready { self.minimap.update(&self.level.map, tile); }
         let stepped = self.sent == Some(tile);
         if stepped { self.sent = None; }
         if let Some(actor) = &mut self.actor { actor.update(walker, dt, effects); }
@@ -502,7 +504,7 @@ impl Online {
                 }
                 let clip = &actor.animation.clips[actor.clip];
                 actor.player.advance(clip, dt.min(0.1), true, |_| {});
-                self.level.textures.prepare((actor.pack, clip.frames[actor.player.index].row as u64), resources);
+                self.level.textures.prepare_actor(actor.pack, clip, actor.player.index, resources);
                 cache_name_height(actor, &self.level.textures, &entity.walker);
             } else if let Some(pic) = entity.picture {
                 self.level.textures.prepare(pic.key, resources);

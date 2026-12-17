@@ -44,6 +44,24 @@ pub struct SceneManager {
 }
 
 impl SceneManager {
+    pub fn memory_stats(&self) -> [String; 3] {
+        const MIB: f64 = 1_048_576.0;
+        let (map, mini) = match &self.current {
+            Scene::Login(form) => form.map_bytes(),
+            Scene::World(viewer) => (viewer.map_bytes(), 0),
+            _ => (0, 0),
+        };
+        let (music, effects) = self.audio.decoded_bytes();
+        let textures = assets::Textures::total_bytes();
+        let graphics = self.resources.cache_usage().1;
+        let index = self.resources.tile_index_bytes();
+        [
+            format!("Cache (MiB)   Textures ~{:.1}   Graphics {:.1}", textures as f64/MIB, graphics as f64/MIB),
+            format!("Audio (MiB)   BGM ~{:.1}   SFX ~{:.1}", music as f64/MIB, effects as f64/MIB),
+            format!("Map (MiB)   Tiles ~{:.1}   Index ~{:.1}   Mini ~{:.2}", map as f64/MIB, index as f64/MIB, mini as f64/MIB),
+        ]
+    }
+
     pub fn new(resources: Resources, root: &std::path::Path, config: AudioConfig,
                servers: Vec<crate::config::Server>, ui: crate::ui::Ui) -> Self {
         let mut current = Scene::Title { elapsed: -OPENING_SECONDS };

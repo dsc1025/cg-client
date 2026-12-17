@@ -170,6 +170,10 @@ impl Login {
 
     pub fn in_world(&self) -> bool { self.world.is_some() }
 
+    pub(super) fn map_bytes(&self) -> (usize, usize) {
+        self.world.as_ref().map_or((0, 0), Online::map_bytes)
+    }
+
     pub fn saving(&self) -> bool { matches!(self.state, State::Saving | State::LoggingOut) }
 
     pub fn modal(&self) -> bool {

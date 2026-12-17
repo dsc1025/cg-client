@@ -53,7 +53,7 @@ impl Viewer {
         let count = if self.group { 3 } else { 1 };
         for i in 0..count {
             let frame = (self.playback.index + i * clip.frames.len() / 3) % clip.frames.len();
-            self.textures.prepare((pack, clip.frames[frame].row as u64), resources);
+            self.textures.prepare_actor(pack, clip, frame, resources);
         }
     }
 

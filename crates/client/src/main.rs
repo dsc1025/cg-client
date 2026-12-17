@@ -31,5 +31,8 @@ fn main() {
         window_resizable: config.window_resizable,
         ..Default::default()
     };
-    macroquad::Window::from_config(window, app::run(config));
+    let mut renderer = macroquad::conf::Conf::from(window);
+    renderer.draw_call_vertex_capacity = 512;
+    renderer.draw_call_index_capacity = 768;
+    macroquad::Window::from_config(renderer, app::run(config));
 }

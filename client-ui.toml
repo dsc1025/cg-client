@@ -1,6 +1,6 @@
 warm = true
-hide_names = true
-show_stats = false
+hide_names = false
+show_stats = true
 muted = false
 music_volume = 30
 positions = [[143.0, 105.0], [415.0, 104.0], [337.0, 145.0], [300.0, 113.0]]

@@ -45,7 +45,7 @@ impl RolePreview {
         let clip = &a.animation.clips[a.clip];
         a.player.advance(clip,dt.min(0.1),true,|_| {});
         self.textures.begin();
-        self.textures.prepare((a.pack,clip.frames[a.player.index].row as u64),resources);
+        self.textures.prepare_actor(a.pack,clip,a.player.index,resources);
     }
 
     pub fn draw(&self, x: f32, y: f32) -> bool {
@@ -167,8 +167,8 @@ impl Level {
             }
         }
         if let Some(actor) = actor {
-            let frame = actor.animation.clips[actor.clip].frames[actor.player.index];
-            self.textures.prepare((actor.pack, frame.row as u64), resources);
+            let clip = &actor.animation.clips[actor.clip];
+            self.textures.prepare_actor(actor.pack, clip, actor.player.index, resources);
         }
     }
 
@@ -297,6 +297,10 @@ pub struct Viewer {
 }
 
 impl Viewer {
+    pub(super) fn map_bytes(&self) -> usize {
+        self.level.as_ref().map_or(0, |level| level.map.storage_bytes())
+    }
+
     pub(super) fn index(&self) -> usize { self.index }
 
     pub fn new(resources: &mut Resources) -> Self {

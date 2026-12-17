@@ -56,7 +56,7 @@ pub async fn run(mut config: Config) {
         }
         scenes.play_audio().await;
         scenes.draw();
-        if !scenes.opening() { renderer.draw_overlay(delta, &input); }
+        if !scenes.opening() { renderer.draw_overlay(delta, &scenes); }
         limiter.wait();
         next_frame().await;
     }
