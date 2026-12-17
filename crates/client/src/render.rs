@@ -10,6 +10,8 @@ pub struct Renderer {
     stats: String,
     memory: [String; 3],
     panel_width: f32,
+    #[cfg(windows)]
+    cpu_sample: Option<(std::time::Instant, u64)>,
 }
 
 impl Renderer {
@@ -21,10 +23,18 @@ impl Renderer {
             stats: String::new(),
             memory: Default::default(),
             panel_width: 0.0,
+            #[cfg(windows)]
+            cpu_sample: None,
         }
     }
 
     pub fn draw_overlay(&mut self, delta: f32, scenes: &crate::scene::SceneManager) {
+        #[cfg(windows)]
+        if !self.show_stats {
+            self.cpu_sample = None;
+        } else if self.cpu_sample.is_none() && self.sample_time == 0.0 {
+            self.cpu_sample = process_time();
+        }
         self.sample_time += delta;
         self.frames += 1;
         if self.sample_time >= 0.5 {
@@ -32,6 +42,21 @@ impl Renderer {
             if self.show_stats {
                 self.memory = scenes.memory_stats();
                 self.stats = format!("{fps:.1} FPS");
+                #[cfg(windows)]
+                {
+                    let current = process_time();
+                    let usage = self.cpu_sample.zip(current).and_then(|((then, start), (now, end))| {
+                        let elapsed = now.duration_since(then).as_secs_f64();
+                        let cores = std::thread::available_parallelism().ok()?.get() as f64;
+                        let seconds = end.checked_sub(start)? as f64 / 10_000_000.0;
+                        (elapsed > 0.0).then(|| (100.0 * seconds / elapsed / cores).min(100.0))
+                    });
+                    self.cpu_sample = current;
+                    match usage {
+                        Some(percent) => self.stats.push_str(&format!("   CPU {percent:.1}%")),
+                        None => self.stats.push_str("   CPU --"),
+                    }
+                }
                 #[cfg(windows)]
                 if let Some(bytes) = working_set_bytes() {
                     self.stats.push_str(&format!("   RAM {:.1} MiB", bytes as f64 / 1_048_576.0));
@@ -53,6 +78,21 @@ impl Renderer {
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn process_time() -> Option<(std::time::Instant, u64)> {
+    type FileTime = [u32; 2];
+    #[link(name = "Kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn GetProcessTimes(process: *mut std::ffi::c_void, created: *mut FileTime, exited: *mut FileTime,
+                           kernel: *mut FileTime, user: *mut FileTime) -> i32;
+    }
+    let [mut created, mut exited, mut kernel, mut user] = [[0; 2]; 4];
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) };
+    let ticks = |[lo, hi]: FileTime| (u64::from(hi) << 32) | u64::from(lo);
+    (ok != 0).then(|| (std::time::Instant::now(), ticks(kernel) + ticks(user)))
 }
 
 #[cfg(windows)]
