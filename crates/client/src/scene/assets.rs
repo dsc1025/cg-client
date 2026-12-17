@@ -29,7 +29,7 @@ impl ImageEntry {
         if sprite.flip.0 { x = width - 1 - x; }
         if sprite.flip.1 { y = sprite.size.y as usize - 1 - y; }
         let i = y * width + x;
-        self.opaque[i / 8] & (1 << (i % 8)) != 0
+        self.opaque.is_empty() || self.opaque[i / 8] & (1 << (i % 8)) != 0
     }
 
     pub fn sprite(&self, position: WorldPoint, layer: Layer) -> Sprite<'_> {
@@ -80,7 +80,11 @@ impl Textures {
     }
 
     pub fn prepare(&mut self, key: Key, resources: &mut Resources) {
-        self.prepare_image(key, 0, resources);
+        self.prepare_image(key, 0, resources, true);
+    }
+
+    pub fn prepare_icon(&mut self, key: Key, resources: &mut Resources) {
+        self.prepare_image(key, 0, resources, false);
     }
 
     pub fn icon_cached(&mut self, key: Key) -> bool {
@@ -90,10 +94,10 @@ impl Textures {
     }
 
     pub fn prepare_actor(&mut self, pack: usize, clip: &Clip, index: usize, resources: &mut Resources) {
-        self.prepare_image((pack, clip.frames[index].row as u64), clip.palette, resources);
+        self.prepare_image((pack, clip.frames[index].row as u64), clip.palette, resources, true);
     }
 
-    fn prepare_image(&mut self, key: Key, palette_id: u16, resources: &mut Resources) {
+    fn prepare_image(&mut self, key: Key, palette_id: u16, resources: &mut Resources, hit_mask: bool) {
         if let Some(entry) = self.entries.get_mut(&(key, palette_id)) {
             if let Some(image) = entry { image.last_used = self.tick; }
             return;
@@ -106,9 +110,12 @@ impl Textures {
             Ok((graphic, _, palette)) => match graphic.animation_rgba(palette, selected.as_deref()) {
                 Ok(rgba) => {
                     let texture = texture::upload_rgba(graphic.size, &rgba);
-                    let mut opaque = vec![0u8; rgba.len().div_ceil(32)];
-                    for (i, pixel) in rgba.chunks_exact(4).enumerate() {
-                        if pixel[3] != 0 { opaque[i / 8] |= 1 << (i % 8); }
+                    let mut opaque = Vec::new();
+                    if hit_mask {
+                        opaque.resize(rgba.len().div_ceil(32),0u8);
+                        for (i, pixel) in rgba.chunks_exact(4).enumerate() {
+                            if pixel[3] != 0 { opaque[i / 8] |= 1 << (i % 8); }
+                        }
                     }
                     self.bytes += rgba.len() + opaque.len();
                     TEXTURE_BYTES.fetch_add(rgba.len() + opaque.len(), Ordering::Relaxed);

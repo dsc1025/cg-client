@@ -262,29 +262,40 @@ impl Ui {
         if checked { draw_rectangle(r.x+14.0,r.y+13.0,8.0,8.0,GOLD); }
     }
 
-    pub fn wrap(&self, text: &str, width: f32, size: u16) -> Vec<String> {
-        let mut lines = Vec::new();
-        let mut line = String::new();
-        let mut used = 0.0;
-        for ch in text.chars() {
-            let mut buf = [0;4];
-            let w = if ch == '\n' { 0.0 } else { self.width(ch.encode_utf8(&mut buf),size) };
-            if ch == '\n' || (!line.is_empty() && used+w > width) {
-                lines.push(std::mem::take(&mut line));
-                used = 0.0;
+    pub fn wrapped_lines<'a>(&self, text: &'a str, width: f32, size: u16) -> impl Iterator<Item=&'a str> {
+        let mut rest = Some(text);
+        std::iter::from_fn(move || {
+            let line = rest.take()?;
+            let mut used = 0.0;
+            for (i,ch) in line.char_indices() {
+                if ch == '\n' {
+                    rest = Some(&line[i+1..]);
+                    return Some(&line[..i]);
+                }
+                used += self.width(&line[i..i+ch.len_utf8()],size);
+                if i != 0 && used > width {
+                    rest = Some(&line[i..]);
+                    return Some(&line[..i]);
+                }
             }
-            if ch != '\n' { line.push(ch); used += w; }
-        }
-        lines.push(line);
-        lines
+            Some(line)
+        })
+    }
+
+    pub fn wrap<'a>(&self, text: &'a str, width: f32, size: u16) -> Vec<&'a str> {
+        self.wrapped_lines(text,width,size).collect()
     }
 
     pub fn tooltip(&self, title: &str, body: &str) {
+        self.tooltip_parts(title,&[body]);
+    }
+
+    pub fn tooltip_parts(&self, title: &str, parts: &[&str]) {
         if !self.interactive { return; }
         let w = screen_width().min(300.0);
         let mut rows = self.wrap(title,w-24.0,18);
         let heading = rows.len();
-        rows.extend(self.wrap(body,w-24.0,18));
+        for part in parts { rows.extend(self.wrapped_lines(part,w-24.0,18)); }
         rows.truncate(((screen_height()-18.0)/23.0) as usize);
         let h = rows.len() as f32*23.0+18.0;
         let (mx,my) = mouse_position();

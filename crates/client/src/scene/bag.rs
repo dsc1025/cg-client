@@ -22,6 +22,10 @@ struct Item {
 }
 
 impl Item {
+    fn short_name(&self) -> &str {
+        self.name.char_indices().nth(2).map_or(self.name.as_str(),|(end,_)| &self.name[..end])
+    }
+
     fn destroyed_on_drop(&self) -> bool { self.flags & 0x20 != 0 }
 
     fn equipment_hint(&self) -> &str {
@@ -57,7 +61,9 @@ pub struct Bag {
     pub(super) gear: gear::Gear,
     pub(super) pet_gear: gear::View,
     icons: Textures,
-    icons_pending: bool,
+    icons_dirty: bool,
+    icon_queue: Vec<Key>,
+    icon_priority: (bool,bool,Option<usize>),
     pub open: bool,
     selected: Option<usize>,
     shortcuts: [Option<usize>; 3],
@@ -69,8 +75,20 @@ pub struct Bag {
     notice: String,
 }
 
-fn unpack(s: &str) -> String {
-    s.replace("\\n", "\n").replace("\\c", ",").replace("\\z", "|").replace("\\y", "\\")
+fn append_field(out: &mut String, mut s: &str) {
+    while let Some((prefix,rest)) = s.split_once('\\') {
+        out.push_str(prefix);
+        let decoded = match rest.as_bytes().first() {
+            Some(b'n') => '\n',
+            Some(b'c') => ',',
+            Some(b'z') => '|',
+            Some(b'y') => '\\',
+            _ => { out.push('\\'); s = rest; continue; }
+        };
+        out.push(decoded);
+        s = &rest[1..];
+    }
+    out.push_str(s);
 }
 
 struct BagLayout {
@@ -134,13 +152,13 @@ impl Bag {
                     if i >= 5 { return None; }
                     (Some(i),body)
                 } else { (None,text) };
-                let fields: Vec<_> = text.split('|').collect();
+                let mut fields = text.split('|');
                 let mut changes = Vec::new();
-                let records = fields.chunks_exact(14);
-                if !records.remainder().is_empty() { return None; }
-                for f in records {
-                    let slot = f[0].parse::<usize>().ok()?;
+                while let Some(index) = fields.next() {
+                    let slot = index.parse::<usize>().ok()?;
                     if slot >= END || (pet.is_some() && slot >= 5) { return None; }
+                    let mut f = ["";14];
+                    for field in &mut f[1..] { *field = fields.next()?; }
                     let item = if f[1..].iter().all(|s| s.is_empty()) {
                         None
                     } else {
@@ -148,13 +166,18 @@ impl Bag {
                         let icon = if id > 0 {
                             resources.picture_by_serial(id as u32).ok().flatten().map(|pic| pic.key)
                         } else { None };
+                        let mut name = String::with_capacity(f[1].len());
+                        append_field(&mut name,f[1]);
+                        let mut detail = String::with_capacity(f[3].len()+1+f[13].len());
+                        append_field(&mut detail,f[3]);
+                        detail.push('\n');
+                        append_field(&mut detail,f[13]);
                         Some(Item {
                             id: f[10].parse().ok()?,
                             kind: f[11].parse().ok()?,
                             flags: f[9].parse().ok()?,
                             two_handed: f[5].parse::<i32>().ok()? & 8 != 0,
-                            name: unpack(f[1]),
-                            detail: format!("{}\n{}", unpack(f[3]), unpack(f[13])).trim().to_owned(),
+                            name, detail,
                             level: f[8].parse().ok()?,
                             count: f[12].parse::<i32>().ok()?.max(1),
                             icon,
@@ -163,7 +186,11 @@ impl Bag {
                     changes.push((slot, item));
                 }
                 for (slot, item) in changes {
-                    if item.as_ref().is_some_and(|v| v.icon.is_some()) { self.icons_pending = true; }
+                    let previous = match pet {
+                        Some(i) => &self.pet_slots[i][slot],
+                        None => &self.slots[slot],
+                    };
+                    self.icons_dirty |= previous.as_ref().and_then(|v| v.icon) != item.as_ref().and_then(|v| v.icon);
                     if let Some(i) = pet {
                         self.gear_changed(i+1,slot);
                         self.pet_slots[i][slot] = item;
@@ -189,6 +216,7 @@ impl Bag {
                 let (a,b) = (a as usize,b as usize);
                 if a >= END || b >= END { return None; }
                 self.slots.swap(a,b);
+                self.icons_dirty |= !self.icon_queue.is_empty();
                 self.gear_changed(0,a);
                 self.gear_changed(0,b);
                 if self.selected.is_some_and(|s| s == a || s == b) { self.reset_selection(); }
@@ -238,8 +266,7 @@ impl Bag {
         if screen_width() < 850.0 { return; }
         for (i,slot) in self.shortcuts.iter().enumerate() {
             let item = slot.and_then(|j| self.slots[j].as_ref());
-            let label = item.map_or_else(|| "+".to_owned(),|v| v.name.chars().take(2).collect());
-            ui.button_sized(Self::quick(i),&label,item.is_some(),17);
+            ui.button_sized(Self::quick(i),item.map_or("+",Item::short_name),item.is_some(),17);
         }
     }
 
@@ -247,7 +274,7 @@ impl Bag {
         if self.drag.is_some() { return; }
         if let Some(slot) = BagLayout::new(&self.frame).slot_at(mouse_position()) {
             if let Some(item) = &self.slots[slot] {
-                ui.tooltip(&item.name,&format!("等级 {}   数量 {}\n{}",item.level,item.count,item.detail));
+                ui.tooltip_parts(&item.name,&[&format!("等级 {}   数量 {}",item.level,item.count),item.detail.trim()]);
             }
         }
     }
@@ -278,7 +305,11 @@ impl Bag {
     }
 
     pub(super) fn prepare(&mut self, resources: &mut Resources, pet: Option<usize>) {
-        if self.icons_pending {
+        let visible = (self.open,self.gear.open,pet);
+        if self.icons_dirty || (!self.icon_queue.is_empty() && self.icon_priority != visible) {
+            self.icons_dirty = false;
+            self.icon_priority = visible;
+            self.icon_queue.clear();
             self.icons.begin();
             let backpack = &self.slots[FIRST..];
             let equipped = &self.slots[..FIRST];
@@ -286,11 +317,15 @@ impl Bag {
             let priority = visible_pet.into_iter().flatten()
                 .chain(backpack.iter().filter(|_| self.open))
                 .chain(equipped.iter().filter(|_| self.gear.open));
-            let next = priority.chain(backpack).chain(equipped).chain(self.pet_slots.iter().flatten())
-                .flatten().filter_map(|item| item.icon).find(|&key| !self.icons.icon_cached(key));
-            self.icons_pending = next.is_some();
-            if let Some(key) = next { self.icons.prepare(key,resources); }
+            for key in priority.chain(backpack).chain(equipped).chain(self.pet_slots.iter().flatten())
+                .flatten().filter_map(|item| item.icon) {
+                if !self.icons.icon_cached(key) && !self.icon_queue.contains(&key) {
+                    self.icon_queue.push(key);
+                }
+            }
+            self.icon_queue.reverse();
         }
+        if let Some(key) = self.icon_queue.pop() { self.icons.prepare_icon(key,resources); }
         if self.targeting.is_some_and(|start| get_time()-start > 8.0) {
             self.targeting = None;
             self.notice = "目标请求超时".into();
@@ -485,10 +520,11 @@ impl Bag {
             return;
         }
         if let Some(item) = self.selected.and_then(|i| self.slots[i].as_ref()) {
-            let location = if target.is_some() { item.equipment_hint().to_owned() }
-                else { format!("数量 {}",item.count) };
-            let text = format!("{}\n等级 {}    {location}\n{}",item.name,item.level,item.detail);
-            for (i,line) in ui.wrap(&text,layout.details.w,size).iter().enumerate() {
+            let summary = if target.is_some() { format!("等级 {}    {}",item.level,item.equipment_hint()) }
+                else { format!("等级 {}    数量 {}",item.level,item.count) };
+            let lines = [item.name.as_str(),summary.as_str(),item.detail.trim()].into_iter()
+                .flat_map(|text| ui.wrapped_lines(text,layout.details.w,size));
+            for (i,line) in lines.enumerate() {
                 let y = first_line + i as f32*21.0*s;
                 if y > bottom { break; }
                 ui.label(line,x,y,size,if i == 0 { GOLD } else { WHITE });
@@ -535,7 +571,7 @@ impl Bag {
             draw_texture_ex(&icon.texture,r.x+r.w*0.5-fit.x*0.5,r.y+r.h*0.5-fit.y*0.5,WHITE,
                 DrawTextureParams { dest_size: Some(fit), ..Default::default() });
         } else {
-            ui.label(&item.name.chars().take(2).collect::<String>(),r.x+6.0*s,r.y+30.0*s,font(19),WHITE);
+            ui.label(item.short_name(),r.x+6.0*s,r.y+30.0*s,font(19),WHITE);
         }
         if item.count > 1 {
             let n = item.count.to_string();
