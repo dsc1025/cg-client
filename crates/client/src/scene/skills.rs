@@ -22,6 +22,7 @@ struct Skill {
     limit: i32,
     next: i32,
     slots: i32,
+    sequence: i32,
     techs: Vec<Tech>,
 }
 
@@ -38,6 +39,8 @@ pub struct Skills {
     pub(super) frame: WindowFrame,
     pub open: bool,
     list: BTreeMap<i32, Skill>,
+    order: Vec<i32>,
+    synced: bool,
     selected: Option<i32>,
     index: usize,
     target: Option<i32>,
@@ -66,8 +69,9 @@ fn arrow(p: Rect, y: f32, right: bool) -> Rect {
 impl Skills {
     pub fn battle_choices(&self, mask: u32) -> Vec<(String,String,u32)> {
         let mut choices = Vec::new();
-        for (&slot,skill) in &self.list {
+        for &slot in &self.order {
             if slot >= 32 || mask & (1 << slot) == 0 { continue; }
+            let skill = &self.list[&slot];
             for (grade,tech) in skill.techs.iter().enumerate() {
                 if tech.enabled {
                     choices.push((format!("{}  MP {}",tech.name,tech.cost),
@@ -92,7 +96,7 @@ impl Skills {
         self.target = None;
     }
 
-    pub fn receive(&mut self, op: &str, text: &str) -> Option<()> {
+    pub fn receive(&mut self, op: &str, text: &str, messages: &mut super::messages::Messages) -> Option<()> {
         match op {
             "cNE" => {
                 let fields: Vec<_> = text.split_terminator('|').collect();
@@ -107,15 +111,27 @@ impl Skills {
                             id: f[1].parse().ok()?, name: f[2].to_owned(),
                             level: f[3].parse().ok()?, exp: f[4].parse().ok()?,
                             limit: f[5].parse().ok()?, next: f[6].parse().ok()?,
-                            slots: f[7].parse().ok()?, techs: Vec::new(),
+                            slots: f[7].parse().ok()?, sequence: f[8].parse().ok()?, techs: Vec::new(),
                         })
                     };
                     updates.push((slot, skill));
                 }
                 for (slot, update) in updates {
                     let old = self.list.remove(&slot);
+                    if self.synced {
+                        match (&old,&update) {
+                            (None,Some(s)) => messages.system(&format!("学会了「{}」",s.name)),
+                            (Some(s),None) => messages.system(&format!("已遗忘「{}」",s.name)),
+                            (Some(a),Some(b)) if a.id != b.id =>
+                                messages.system(&format!("「{}」已替换为「{}」",a.name,b.name)),
+                            (Some(a),Some(b)) if a.level < b.level =>
+                                messages.system(&format!("「{}」升至 Lv.{}",b.name,b.level)),
+                            _ => {}
+                        }
+                    }
                     if let Some(mut skill) = update {
                         if let Some(prev) = old.filter(|s| s.id == skill.id) {
+                            if self.selected == Some(slot) && prev.level != skill.level { self.confirm = false; }
                             skill.techs = prev.techs;
                         } else if self.selected == Some(slot) {
                             self.select(Some(slot));
@@ -123,8 +139,11 @@ impl Skills {
                         self.list.insert(slot,skill);
                     }
                 }
+                self.synced = true;
+                self.order = self.list.keys().copied().collect();
+                self.order.sort_by_key(|s| self.list[s].sequence);
                 if !self.selected.is_some_and(|s| self.list.contains_key(&s)) {
-                    self.select(self.list.keys().next().copied());
+                    self.select(self.order.first().copied());
                 }
             }
             "Rspn" => {
@@ -160,7 +179,7 @@ impl Skills {
     }
 
     fn page(&self) -> usize {
-        self.list.keys().position(|s| Some(*s) == self.selected).unwrap_or(0) / PAGE
+        self.order.iter().position(|s| Some(*s) == self.selected).unwrap_or(0) / PAGE
     }
 
     pub(super) fn bounds(&self) -> Rect { self.frame.place(panel()) }
@@ -188,9 +207,9 @@ impl Skills {
         let jump = crate::ui::scroll_to(input,scroll_track(p),last);
         if last > 0 && (turn != 0 || jump.is_some()) {
             let next = jump.unwrap_or_else(|| page.saturating_add_signed(turn).min(last));
-            self.select(self.list.keys().nth(next*PAGE).copied());
+            self.select(self.order.get(next*PAGE).copied());
         } else if let Some(i) = crate::ui::list_selection(input,PAGE,|i| row(p,i)) {
-            if let Some(&s) = self.list.keys().nth(page*PAGE+i) { self.select(Some(s)); }
+            if let Some(&s) = self.order.get(page*PAGE+i) { self.select(Some(s)); }
         }
         let Some(slot) = self.selected else { return true };
         let skill = &self.list[&slot];
@@ -234,7 +253,8 @@ impl Skills {
 
     pub(super) fn tooltip(&self, ui: &Ui) {
         let p = self.bounds();
-        for (i,skill) in self.list.values().skip(self.page()*PAGE).take(PAGE).enumerate() {
+        for (i,slot) in self.order.iter().skip(self.page()*PAGE).take(PAGE).enumerate() {
+            let skill = &self.list[slot];
             if row(p,i).contains(mouse_position().into()) {
                 let mut body = format!("等级 {} / {}    经验 {} / {}",skill.level,skill.limit,skill.exp,skill.next);
                 if let Some(tech) = skill.techs.first() {
@@ -263,12 +283,13 @@ impl Skills {
             ui.scrollbar(scroll_track(p),page,1,self.list.len().div_ceil(PAGE));
             ui.label(&format!("{} / {}",page+1,self.list.len().div_ceil(PAGE)),p.x+PADDING+80.0,p.y+411.0,18,WHITE);
         }
-        for (i,(&slot,skill)) in self.list.iter().skip(page*PAGE).take(PAGE).enumerate() {
+        for (i,&slot) in self.order.iter().skip(page*PAGE).take(PAGE).enumerate() {
+            let skill = &self.list[&slot];
             let name: String = skill.name.chars().take(6).collect();
             ui.button(row(p,i),&format!("{name}  Lv.{}",skill.level),Some(slot)==self.selected);
         }
         let Some(slot) = self.selected else {
-            ui.label("暂无已学技能",x,p.y+88.0,20,LIGHTGRAY);
+            ui.label("暂无技能，可向技能师学习",x,p.y+88.0,18,LIGHTGRAY);
             return;
         };
         let skill = &self.list[&slot];

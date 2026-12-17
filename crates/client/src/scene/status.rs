@@ -4,6 +4,7 @@ use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::input::FrameInput;
 use crate::network::{Connection, integer};
 use crate::ui::{Ui, clicked};
+mod titles;
 
 const BASE: [&str; 5] = ["体力", "力量", "强度", "速度", "魔法"];
 const COMBAT: [&str; 5] = ["攻击", "防御", "敏捷", "精神", "回复"];
@@ -68,6 +69,9 @@ pub struct Status {
     pub open: bool,
     confirm: Option<usize>,
     pending: Option<f64>,
+    front: Option<bool>,
+    row_pending: Option<f64>,
+    titles: titles::Titles,
     notice: String,
 }
 
@@ -88,12 +92,26 @@ fn plus(p: Rect, i: usize) -> Rect {
 
 fn accept(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-162.0, p.y+p.h-PADDING-36.0, 76.0, 36.0) }
 fn cancel(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-76.0, p.y+p.h-PADDING-36.0, 76.0, 36.0) }
+fn title_button(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-80.0,p.y+CONTENT_TOP-5.0,80.0,26.0) }
+fn position(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-214.0,p.y+CONTENT_TOP-5.0,128.0,26.0) }
 
 impl Status {
+    pub(super) fn editing(&self) -> bool { self.confirm.is_some() || self.titles.editing() }
     pub fn mp(&self) -> Option<i32> { self.player.basic[2] }
     pub(super) fn gold(&self) -> Option<i32> { self.player.basic[26] }
 
     pub fn receive(&mut self, op: &str, text: &str) {
+        if op == "Ov" {
+            if let Some(row @ (0 | 1)) = integer(text.trim()) {
+                self.front = Some(row == 1);
+                if self.row_pending.take().is_some() { self.notice.clear(); }
+            }
+            return;
+        }
+        if op == "Sc" {
+            if self.titles.receive(text).is_none() { log::warn!("Invalid title list"); }
+            return;
+        }
         let mut next = self.player.clone();
         if next.apply(op, text).is_none() {
             log::warn!("Invalid player status packet {op}");
@@ -105,12 +123,21 @@ impl Status {
                 self.notice = if next.points < self.player.points { "加点成功" } else { "点数未减少" }.into();
             }
         }
+        if op == "aPc" {
+            if next.basic[4..9] != self.player.basic[4..9] { self.confirm = None; }
+            if let (Some(old),Some(level)) = (self.player.basic[14],next.basic[14]) {
+                if level > old { self.notice = format!("角色升至 Lv.{level}"); }
+            }
+            let mask = text.split('|').next().and_then(integer).unwrap_or(0);
+            self.titles.acknowledge(if mask == 1 { -1 } else { mask }, &next);
+        }
         self.player = next;
     }
 
     pub fn hide(&mut self) {
         self.open = false;
         self.confirm = None;
+        self.titles.close();
     }
 
     pub(super) fn bounds(&self) -> Rect { self.frame.place(panel()) }
@@ -119,6 +146,18 @@ impl Status {
         let p = self.frame.place(panel());
         let key = |k| input.keys_pressed.contains(&k);
         if self.frame.drag(input,p,1.0) { return true; }
+        if self.pending.is_some_and(|t| get_time()-t > 10.0) {
+            self.pending = None;
+            self.notice = "加点回包超时，请核对点数".into();
+        }
+        if self.row_pending.is_some_and(|t| get_time()-t > 10.0) {
+            self.row_pending = None;
+            self.notice = "站位回包超时，请核对站位".into();
+        }
+        if self.titles.open && !clicked(input, WindowFrame::close(p,1.0)) {
+            self.titles.update(p,input,connection,&self.player);
+            return key(KeyCode::Escape) || p.contains(input.position.into());
+        }
         if clicked(input, WindowFrame::close(p,1.0)) || key(KeyCode::Escape) {
             if self.confirm.is_some() && key(KeyCode::Escape) { self.confirm = None; }
             else { self.hide(); }
@@ -130,6 +169,13 @@ impl Status {
                     Ok(()) => self.pending = Some(get_time()),
                     Err(e) => self.notice = e,
                 }
+            }
+        } else if clicked(input,title_button(p)) {
+            self.titles.show(self.player.basic[27]);
+        } else if clicked(input,position(p)) && self.row_pending.is_none() && self.front.is_some() {
+            match connection.send("ih".into()) {
+                Ok(()) => self.row_pending = Some(get_time()),
+                Err(e) => self.notice = e,
             }
         } else if self.player.points > 0 && self.pending.is_none() {
             self.confirm = (0..5).find(|&i| clicked(input, plus(p, i)));
@@ -163,8 +209,20 @@ impl Status {
         let d = &data.detail;
         let col = p.w/3.0;
         self.frame.draw(ui,p,1.0,&format!("状态    {}    Lv.{}    {}",data.name,value(b[14]),data.job),0.0);
-        let title = if data.title.is_empty() { "无" } else { &data.title };
-        ui.label(&format!("自定义称号  {title}"),p.x+PADDING,p.y+CONTENT_TOP+14.0,17,LIGHTGRAY);
+        if self.titles.open { self.titles.draw(ui,p,data); return; }
+        let title = if !data.title.is_empty() && data.basic[27].is_none_or(|s| s < 0) {
+            format!("自定称号  {}",data.title)
+        } else { self.titles.current(data) };
+        let limit = ((position(p).x-p.x-PADDING-6.0)/17.0) as usize;
+        ui.label(&title.chars().take(limit).collect::<String>(),p.x+PADDING,p.y+CONTENT_TOP+14.0,17,LIGHTGRAY);
+        let row_label = match (self.row_pending,self.front) {
+            (Some(_),_) => "切换中…",
+            (_,Some(true)) => "前排 → 后排",
+            (_,Some(false)) => "后排 → 前排",
+            _ => "站位未同步",
+        };
+        ui.button_sized(position(p),row_label,false,16);
+        ui.button_sized(title_button(p),"称号",false,17);
         let half = (p.w-2.0*PADDING-12.0)*0.5;
         self.meter(ui,Rect::new(p.x+PADDING,p.y+CONTENT_TOP+26.0,half,28.0),0,"生命 HP",Color::from_rgba(157,55,69,255));
         self.meter(ui,Rect::new(p.x+PADDING+12.0+half,p.y+CONTENT_TOP+26.0,half,28.0),2,"魔力 MP",Color::from_rgba(36,94,158,255));
@@ -195,12 +253,12 @@ impl Status {
         let elements = format!("地 {}    水 {}    火 {}    风 {}",value(b[22]),value(b[23]),value(b[24]),value(b[25]));
         ui.label(&elements,p.x+PADDING,p.y+CONTENT_TOP+351.0,18,SKYBLUE);
         if let Some(i) = self.confirm {
-            ui.label(&format!("消耗 1 点增加{}？",BASE[i]),p.x+PADDING,p.y+CONTENT_TOP+385.0,19,GOLD);
+            ui.label(&format!("{} +1？  剩余点数 {} → {}",BASE[i],data.points,data.points-1),
+                p.x+PADDING,p.y+CONTENT_TOP+385.0,18,GOLD);
             ui.button(accept(p),"确认",true);
             ui.button(cancel(p),"取消",false);
         } else {
             let notice = match self.pending {
-                Some(time) if get_time()-time > 10.0 => "未收到加点结果，请重新登录核对",
                 Some(_) => "等待服务器确认",
                 None => &self.notice,
             };

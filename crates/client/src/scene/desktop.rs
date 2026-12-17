@@ -113,7 +113,7 @@ impl Desktop {
     }
 
     pub fn modal(&self) -> bool { self.settings || !self.order.is_empty() }
-    pub fn editing(&self) -> bool { self.settings || self.bag.editing_gold() }
+    pub fn editing(&self) -> bool { self.settings || self.bag.editing_gold() || self.status.editing() }
 
     fn toggle(&mut self, id: Panel) {
         if self.order.last() == Some(&id) {
@@ -199,6 +199,11 @@ impl Desktop {
         self.prefs.show_stats.get_or_insert(*show_stats);
         if self.settings { self.settings_input(input,audio,show_stats); return true; }
         if self.bag.open { self.bag.prepare(resources); }
+        if self.status.editing() {
+            self.status.update(input,connection);
+            if !self.status.open { self.close(Panel::Status); }
+            return true;
+        }
         if self.bag.editing_gold() {
             self.bag.update(input,connection,tile,self.status.gold());
             if !self.bag.open { self.close(Panel::Bag); }

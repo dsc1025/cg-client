@@ -36,6 +36,8 @@ struct Dialog {
     object: i32,
     buttons: Vec<(i32, String)>,
     options: Vec<String>,
+    back_option: Option<usize>,
+    page: usize,
     scroll: usize,
     just_opened: bool,
 }
@@ -51,6 +53,7 @@ impl Dialog {
         let mut title = name(object);
         let mut buttons = Vec::new();
         let mut options = Vec::new();
+        let mut back_option = None;
         if matches!(kind, 0 | 2) {
             for (bit, label) in BUTTONS {
                 if mask & bit != 0 { buttons.push((bit, label.to_owned())); }
@@ -67,6 +70,47 @@ impl Dialog {
                     }
                 }
             }
+            if sequence == 316 && mask == 12 {
+                body.push_str("\n\n遗忘后技能等级和经验无法恢复。");
+            }
+        } else if matches!((kind,sequence), (16,319) | (17,320) | (18,321)) {
+            let fields: Vec<_> = body.split_terminator('|').collect();
+            let decode = |s: &str| s.replace("\\z","|").replace("\\c",",").replace("\\y","\\");
+            let npc = decode(fields.get(1)?);
+            if !npc.is_empty() { title = npc; }
+            let mut prompt = decode(fields.get(2)?);
+            match kind {
+                16 => {
+                    options.push("学习技能".into());
+                    options.push("遗忘技能".into());
+                    buttons.push((-1,"离开".into()));
+                }
+                17 => {
+                    let skill = decode(fields.get(3)?);
+                    let detail = decode(fields.get(4)?);
+                    let slots = fields.get(5)?.parse::<u32>().ok()?;
+                    let fee = fields.get(6)?.parse::<u32>().ok()?;
+                    prompt = format!("{skill}    占用 {slots} 格    学习费用 {fee} 金币\n{detail}\n{prompt}");
+                    options.push("确认学习".into());
+                    back_option = Some(2);
+                }
+                _ => {
+                    let rows = fields.get(3..)?.chunks_exact(3);
+                    if !rows.remainder().is_empty() { return None; }
+                    let mut used = 0i64;
+                    for row in rows {
+                        let level = row[1].parse::<i32>().ok()?;
+                        let slots = row[2].parse::<i32>().ok()?;
+                        used += i64::from(slots.max(0));
+                        let name = decode(row[0]);
+                        options.push(format!("{name}  Lv.{level}  {slots} 格"));
+                    }
+                    prompt = format!("已占用 {used} 格。选择要遗忘的技能，确认后无法恢复。\n{prompt}");
+                    back_option = Some(99);
+                }
+            }
+            if back_option.is_some() { buttons.push((0,"返回".into())); }
+            body = prompt;
         } else if kind == 5 && sequence == 333 {
             let parts: Vec<_> = body.split('|').collect();
             if parts.len() >= 4 {
@@ -80,7 +124,7 @@ impl Dialog {
             if matches!(sequence, 334 | 335) { buttons.push((2, "返回".into())); }
         }
         if buttons.is_empty() { buttons.push((-1, "关闭".into())); }
-        Some(Self { frame: WindowFrame::default(), title, body, sequence, object, buttons, options, scroll: 0, just_opened: true })
+        Some(Self { frame: WindowFrame::default(), title, body, sequence, object, buttons, options, back_option, page: 0, scroll: 0, just_opened: true })
     }
 
     fn panel(&self) -> Rect {
@@ -95,10 +139,22 @@ impl Dialog {
         Rect::new(p.x+p.w*0.5+step*(i as f32-self.buttons.len() as f32*0.5)+3.0, p.y+p.h-PADDING-38.0, step-6.0, 38.0)
     }
 
+    fn capacity(&self) -> usize {
+        if self.back_option == Some(99) && self.panel().h < 340.0 { 4 } else { 8 }
+    }
+
+    fn turn(&self, right: bool) -> Rect {
+        let p = self.panel();
+        let x = if right { p.x+p.w-PADDING-42.0 } else { p.x+PADDING };
+        Rect::new(x,self.button(0).y,42.0,38.0)
+    }
+
+    fn choice_rows(&self) -> usize { self.options.len().min(self.capacity()).div_ceil(2) }
+
     fn choice(&self, i: usize) -> Rect {
         let p = self.panel();
         let w = (p.w-2.0*PADDING+5.0)*0.5;
-        Rect::new(p.x+PADDING+(i%2) as f32*w, p.y+p.h-PADDING-46.0-(self.options.len().div_ceil(2)-i/2) as f32*38.0, w-5.0, 34.0)
+        Rect::new(p.x+PADDING+(i%2) as f32*w, p.y+p.h-PADDING-46.0-(self.choice_rows()-i/2) as f32*38.0, w-5.0, 34.0)
     }
 
     fn track(p: Rect, count: usize) -> Rect {
@@ -107,7 +163,7 @@ impl Dialog {
 
     fn body_lines(&self) -> (Vec<String>, usize) {
         let p = self.panel();
-        let height = p.h-CONTENT_TOP-PADDING-46.0-self.options.len().div_ceil(2) as f32*38.0;
+        let height = p.h-CONTENT_TOP-PADDING-46.0-self.choice_rows() as f32*38.0;
         (lines(self.body.trim(), ((p.w-2.0*PADDING)/11.0) as usize), (height/25.0).max(1.0) as usize)
     }
 
@@ -122,12 +178,23 @@ impl Dialog {
         if input.wheel.1 > 0.0 || key(KeyCode::Up) { self.scroll = self.scroll.saturating_sub(1); }
         self.scroll = crate::ui::scroll_to(input,Self::track(p,count),max).unwrap_or(self.scroll.min(max));
         if key(KeyCode::Escape) || clicked(input, WindowFrame::close(p,1.0)) {
+            if let Some(option) = self.back_option { return Some((0,option)); }
             return Some((if self.buttons.iter().any(|b| b.0 == 2) { 2 } else { -1 }, 0));
         }
-        for i in 0..self.options.len() {
-            if clicked(input, self.choice(i)) { return Some((0, i+1)); }
+        let capacity = self.capacity();
+        let last = self.options.len().saturating_sub(1)/capacity;
+        self.page = self.page.min(last);
+        if self.page > 0 && clicked(input,self.turn(false)) { self.page -= 1; return None; }
+        if self.page < last && clicked(input,self.turn(true)) { self.page += 1; return None; }
+        let start = self.page*capacity;
+        for i in 0..capacity.min(self.options.len()-start) {
+            if clicked(input, self.choice(i)) { return Some((0, start+i+1)); }
         }
         for (i, (bit, _)) in self.buttons.iter().enumerate() {
+            if let Some(option) = self.back_option {
+                if clicked(input,self.button(i)) { return Some((0,option)); }
+                continue;
+            }
             if clicked(input, self.button(i)) || (key(KeyCode::Enter) && self.options.is_empty()
                 && matches!(*bit, 1 | 32 | -1)) { return Some((*bit, 0)); }
         }
@@ -143,8 +210,16 @@ impl Dialog {
         for (i, line) in rows.iter().skip(self.scroll).take(count).enumerate() {
             ui.label(line,p.x+PADDING,p.y+CONTENT_TOP+17.0+i as f32*25.0,20,WHITE);
         }
-        for (i, option) in self.options.iter().enumerate() {
-            ui.button(self.choice(i), &format!("{}. {}", i+1, option), false);
+        let capacity = self.capacity();
+        let start = self.page*capacity;
+        if self.page > 0 { ui.button(self.turn(false),"<",false); }
+        if start+capacity < self.options.len() { ui.button(self.turn(true),">",false); }
+        for (i, option) in self.options.iter().skip(start).take(capacity).enumerate() {
+            let rect = self.choice(i);
+            let label = format!("{}. {}",start+i+1,option);
+            if self.sequence == 321 {
+                ui.button_sized(rect,&label.chars().take(((rect.w-8.0)/16.0) as usize).collect::<String>(),false,16);
+            } else { ui.button(rect,&label,false); }
         }
         for (i, (bit, label)) in self.buttons.iter().enumerate() {
             ui.button(self.button(i), label, matches!(*bit,1|32));

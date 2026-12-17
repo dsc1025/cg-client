@@ -330,7 +330,7 @@ impl Login {
                 self.wait(State::Loading, "正在加载地图");
             }
             "PudO" => self.player = integer(code),
-            "aPc" | "UU" | "jv" | "kg" => self.desktop.status.receive(op, rest),
+            "aPc" | "UU" | "jv" | "kg" | "Ov" | "Sc" => self.desktop.status.receive(op, rest),
             "IsSy" | "AU" | "OBee" => {
                 if self.desktop.pets.receive(op,rest).is_none() { log::warn!("Invalid pet packet {op}"); }
             }
@@ -344,7 +344,7 @@ impl Login {
                 }
             }
             "cNE" | "Rspn" | "JgO" => {
-                if self.desktop.skills.receive(op, rest).is_none() {
+                if self.desktop.skills.receive(op, rest, &mut self.messages).is_none() {
                     log::warn!("Invalid skill packet {op}");
                 }
             }
