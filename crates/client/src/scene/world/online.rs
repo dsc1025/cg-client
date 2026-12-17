@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 const WALK_INTERVAL: f64 = 0.250;
 const TURN_PICKUP_INTERVAL: f64 = 0.500;
 const REMOTE_WALK_BUFFER: f32 = 0.075;
+pub(super) const STONE_PLAQUES: [(u16, i32, i32); 2] = [(17235, -1, 0), (17236, 0, 1)];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind { Player, Npc, Pet, Item, Gold }
@@ -33,20 +34,36 @@ fn player_titles(fields: &[&str]) -> (String,String) {
 
 fn draw_titles(ui: &Ui, (special,own): (&str,&str), x: f32, y: f32) {
     if y < 21.0 { return; }
-    let text;
-    let label = if special.is_empty() { own } else if own.is_empty() || own == special { special }
-        else {
-            text = format!("{special} · {own}");
-            &text
-        };
-    ui.name_label(label,x,y-21.0,GOLD,false);
+    let draw = |label: &str| ui.name_label(label,x,y-21.0,GOLD,false);
+    if special.is_empty() { draw(own); }
+    else if own.is_empty() || own == special { draw(special); }
+    else { ui.formatted(format_args!("{special} · {own}"), draw); }
 }
 
 impl Entity {
-    fn stone_front(&self, distance: i32) -> Option<Tile> {
-        if self.kind != Kind::Npc || self.image != 103010 { return None; }
-        let (dx, dy) = cg_core::movement::DIRECTIONS[self.facing as usize];
-        Some(Tile { x: self.walker.tile.x + dx * distance, y: self.walker.tile.y + dy * distance })
+    fn is_city_stone(&self, map: &Map) -> bool {
+        self.kind == Kind::Npc && matches!((map.id, self.image),
+            (1000, 103010 | 103013) | (30149, 103013))
+    }
+
+    fn is_stone_part(&self, map: &Map) -> bool {
+        if self.kind != Kind::Npc || !matches!(map.id, 1000 | 30149) { return false; }
+        let Some(cell) = map.cell(self.walker.tile) else { return false };
+        match self.image {
+            17235..=17241 => cell.object as u32 == self.image,
+            0 => map.id == 30149 && cell.object == 17236,
+            _ => false,
+        }
+    }
+
+    fn plaque(&self, map: &Map) -> Option<(Tile, Tile, u16)> {
+        if !self.is_city_stone(map) || self.walker.destination().is_some() { return None; }
+        let stone = self.walker.tile;
+        STONE_PLAQUES.iter().find_map(|&(object, dx, dy)| {
+            let tile = Tile { x: stone.x + dx, y: stone.y + dy };
+            let stand = Tile { x: tile.x + dx, y: tile.y + dy };
+            (map.cell(tile)?.object == object).then_some((tile, stand, object))
+        })
     }
 
     fn pickup_tile(&self) -> Option<Tile> {
@@ -88,6 +105,8 @@ pub struct Online {
     player: i32,
     actor: Option<Actor>,
     entities: BTreeMap<i32, Entity>,
+    hits: Vec<(i32, f32)>,
+    labels: std::cell::RefCell<Vec<(bool, bool, f32, f32, i32)>>,
     hovered: Option<i32>,
     selected: Option<i32>,
     pending_npc: Option<i32>,
@@ -108,7 +127,7 @@ pub(super) fn actor(resources: &Resources, image: u32) -> Option<Actor> {
     if image == 0 { return None; }
     let _timer = crate::timing::UpdateTimer::new("animation_load");
     resources.animations.iter().find_map(|archive| {
-        let animation = archive.load(archive.find(image)?).ok()?;
+        let animation = archive.load_shared(archive.find(image)?).ok()?;
         Some(Actor { animation, pack: archive.pack, clip: 0, player: Playback::default(), name_height: None })
     })
 }
@@ -171,7 +190,8 @@ impl Online {
         };
         let world = Self {
             level, cache, minimap, group, sequence, player, actor: actor(resources, image),
-            entities: BTreeMap::new(), hovered: None, selected: None, pending_npc: None,
+            entities: BTreeMap::new(), hits: Vec::new(), labels: Default::default(),
+            hovered: None, selected: None, pending_npc: None,
             sent: None, next_step_at: 0.0, next_turn_pickup_at: 0.0,
             pending: Default::default(), requested: pos, name: String::new(),
             event_sequence: 0, warp: None,
@@ -559,23 +579,36 @@ impl Online {
         Ok(())
     }
 
-    fn pick(&self, mouse: ScreenPoint, cycle: bool) -> Option<i32> {
-        let world = self.level.camera.unproject(mouse, self.level.aligned_view());
-        let mut hits = Vec::new();
+    fn pick(&mut self, mouse: ScreenPoint, cycle: bool) -> Option<i32> {
+        let view = self.level.aligned_view();
+        let world = self.level.camera.unproject(mouse, view);
+        let hits = &mut self.hits;
+        hits.clear();
         for (&id, entity) in &self.entities {
+            if entity.is_city_stone(&self.level.map) {
+                let Some((tile, _, object)) = entity.plaque(&self.level.map) else { continue };
+                let Some(pic) = self.level.map.pictures.get(&(object, true)) else { continue };
+                let Some(image) = self.level.textures.get(pic.key) else { continue };
+                let p = tile.center();
+                if image.hit(&image.sprite(p, Layer::Object), vec2(world.x-p.x, world.y-p.y)) {
+                    return Some(id);
+                }
+                continue;
+            }
+            if entity.is_stone_part(&self.level.map) { continue; }
             let pos = entity.walker.position();
             let hit = if entity.kind == Kind::Gold {
-                let p = self.level.camera.project(pos, self.level.aligned_view());
+                let p = self.level.camera.project(pos, view);
                 vec2(mouse.x - p.x, mouse.y - p.y + 5.0).length_squared() <= 81.0
             } else if let Some((image, mut sprite)) = entity.sprite(&self.level.textures) {
-                if entity.kind != Kind::Item { self.level.align_actor(&mut sprite, self.level.aligned_view()); }
+                if entity.kind != Kind::Item { self.level.align_actor(&mut sprite, view); }
                 image.hit(&sprite, vec2(world.x - pos.x, world.y - pos.y))
             } else {
                 world.tile() == pos.tile()
             };
             if hit { hits.push((id, pos.y)); }
         }
-        hits.sort_by(|a,b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        hits.sort_unstable_by(|a,b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
         if let Some(i) = hits.iter().position(|&(id,_)| Some(id) == self.selected) {
             return Some(hits[(i + usize::from(cycle)) % hits.len()].0);
         }
@@ -631,8 +664,8 @@ impl Online {
         if input.right.pressed && self.hovered.is_none() {
             let tile = self.level.camera.unproject(ScreenPoint { x, y }, self.level.aligned_view()).tile();
             self.hovered = self.entities.iter().find_map(|(&id, entity)| {
-                (entity.kind == Kind::Npc && (entity.walker.tile == tile
-                    || (self.level.map.id == 1000 && entity.stone_front(1) == Some(tile)))
+                (entity.kind == Kind::Npc && entity.walker.tile == tile
+                    && !entity.is_city_stone(&self.level.map) && !entity.is_stone_part(&self.level.map)
                     && entity.walker.destination().is_none()).then_some(id)
             });
         }
@@ -648,7 +681,7 @@ impl Online {
             return Ok(false);
         };
         let target = &self.entities[&id];
-        if !input.right.pressed { return Ok(false); }
+        if !input.right.pressed && !target.is_city_stone(&self.level.map) { return Ok(false); }
         let Some(walker) = &mut self.level.walker else { return Ok(false) };
         if target.kind == Kind::Npc {
             self.pending_npc = Some(id);
@@ -685,24 +718,31 @@ impl Online {
             matches!(e.kind, Kind::Npc | Kind::Pet)
                 && (e.walker.tile == tile || e.walker.destination() == Some(tile))
         });
-        let stone = map.id == 1000 && target.stone_front(2).is_some();
-        let mut goals = Vec::with_capacity(9);
-        for (dir, (dx, dy)) in cg_core::movement::DIRECTIONS.into_iter().enumerate() {
-            let near = Tile { x: to.x + dx, y: to.y + dy };
-            if occupied(near) { continue; }
-            let open = |tile| map.cell(tile).is_some_and(|c| c.walkable && !c.exit);
-            if !stone && open(near) { goals.push(near); }
-            if dir == target.facing as usize {
+        let mut goals = [to; 9];
+        let mut count = 0;
+        let open = |tile| map.cell(tile).is_some_and(|c| c.walkable && !c.exit);
+        if target.is_city_stone(map) {
+            if let Some((_, stand, _)) = target.plaque(map) {
+                if open(stand) && !occupied(stand) { goals[0] = stand; count = 1; }
+            }
+        } else {
+            for (dir, (dx, dy)) in cg_core::movement::DIRECTIONS.into_iter().enumerate() {
+                let near = Tile { x: to.x + dx, y: to.y + dy };
+                if occupied(near) { continue; }
+                if open(near) { goals[count] = near; count += 1; }
+                if dir != target.facing as usize { continue; }
                 let far = Tile { x: near.x + dx, y: near.y + dy };
-                if (stone || !map.walkable(near) || walker.tile == far) && open(far) && !occupied(far) {
-                    goals.push(far);
+                if (!map.walkable(near) || walker.tile == far) && open(far) && !occupied(far) {
+                    goals[count] = far;
+                    count += 1;
                 }
             }
         }
+        let goals = &goals[..count];
         if !goals.contains(&walker.tile) {
             if walker.destination().is_some_and(|end| goals.contains(&end))
                 && !walker.remaining_path().any(|p| p == to) { return Ok(()); }
-            if !walker.go_to_any(map, &goals, &[to, target.walker.tile]) {
+            if !walker.go_to_any(map, goals, &[to, target.walker.tile]) {
                 walker.stop();
                 self.pending_npc = None;
                 self.message = "无法到达交互位置".into();
@@ -723,17 +763,23 @@ impl Online {
         Ok(())
     }
 
-    pub(super) fn add_sprites<'a>(&'a self, sprites: &mut Vec<Sprite<'a>>) {
+    pub(super) fn hovered_plaque(&self) -> Option<Tile> {
+        let entity = self.entities.get(&self.hovered?)?;
+        entity.plaque(&self.level.map).map(|(tile, _, _)| tile)
+    }
+
+    pub(super) fn sprites(&self) -> impl Iterator<Item = Sprite<'_>> {
         let view = self.level.aligned_view();
-        for (&id, entity) in &self.entities {
-            if let Some((_, mut sprite)) = entity.sprite(&self.level.textures) {
-                if matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc) {
-                    self.level.align_actor(&mut sprite, view);
-                }
-                if self.hovered == Some(id) { sprite.tint = Color::new(1.0, 1.0, 0.72, 1.0); }
-                sprites.push(sprite);
+        self.entities.iter().filter_map(move |(&id, entity)| {
+            let (_, mut sprite) = entity.sprite(&self.level.textures)?;
+            if matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc) {
+                self.level.align_actor(&mut sprite, view);
             }
-        }
+            if self.hovered == Some(id) && !entity.is_city_stone(&self.level.map) {
+                sprite.tint = Color::new(1.0, 1.0, 0.72, 1.0);
+            }
+            Some(sprite)
+        })
     }
 
     pub fn draw(&self, ui: &Ui, resources: &Resources, messages: &Messages, player_name: &str,
@@ -752,14 +798,18 @@ impl Online {
                 draw_titles(ui,titles,p.x,y);
             }
         }
-        let mut labels = Vec::new();
+        let mut labels = self.labels.borrow_mut();
+        labels.clear();
         for (&id, entity) in &self.entities {
             let character = matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc);
             let p = if character { self.level.actor_point(entity.walker.position()) }
                 else { self.level.camera.project(entity.walker.position(), view) };
             let selected = self.selected == Some(id);
             let hover = self.hovered == Some(id);
-            if selected { self.level.outline_at(entity.walker.position(), GOLD); }
+            if selected {
+                let pos = entity.plaque(&self.level.map).map_or_else(|| entity.walker.position(), |(tile, _, _)| tile.center());
+                self.level.outline_at(pos, GOLD);
+            }
             if entity.kind == Kind::Gold {
                 draw_circle(p.x, p.y-5.0, 8.0, BROWN);
                 draw_circle(p.x, p.y-6.0, 6.5, GOLD);
@@ -774,21 +824,20 @@ impl Online {
                 above(p, height.unwrap_or(48.0))
             } else { p.y + 18.0 };
             if y < 0.0 || y > screen_height()-42.0 { continue; }
-            labels.push((hover, selected, p.x, y, entity));
+            labels.push((hover, selected, p.x, y, id));
         }
-        labels.sort_by_key(|&(hover,selected,..)| (hover,selected));
-        for (hover, selected, x, y, entity) in labels {
-            let detail;
-            let label = if (hover || selected) && !matches!(entity.kind, Kind::Gold | Kind::Npc) && !entity.name.is_empty() {
-                detail = if entity.level > 0 {
-                    format!("{}  Lv.{}  {}",entity.category(),entity.level,entity.name)
-                } else {
-                    format!("{}  {}",entity.category(),entity.name)
-                };
-                &detail
-            } else { entity.label() };
+        labels.sort_unstable_by_key(|&(hover,selected,_,_,id)| (hover,selected,id));
+        for &(hover, selected, x, y, id) in labels.iter() {
+            let entity = &self.entities[&id];
             let color = if selected { GOLD } else if hover { SKYBLUE } else { WHITE };
-            ui.name_label(label, x, y, color, selected || hover);
+            let draw = |label: &str| ui.name_label(label, x, y, color, selected || hover);
+            if (hover || selected) && !matches!(entity.kind, Kind::Gold | Kind::Npc) && !entity.name.is_empty() {
+                if entity.level > 0 {
+                    ui.formatted(format_args!("{}  Lv.{}  {}",entity.category(),entity.level,entity.name), draw);
+                } else {
+                    ui.formatted(format_args!("{}  {}",entity.category(),entity.name), draw);
+                }
+            } else { draw(entity.label()); }
             if show_names && entity.kind == Kind::Player {
                 draw_titles(ui,(&entity.titles.0,&entity.titles.1),x,y);
             }

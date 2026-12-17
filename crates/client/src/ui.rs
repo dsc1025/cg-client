@@ -170,6 +170,7 @@ fn rgba([r,g,b,a]: [u8;4]) -> Color { Color::from_rgba(r,g,b,a) }
 struct WindowText {
     active: bool,
     text: String,
+    scratch: String,
     runs: Vec<(std::ops::Range<usize>, Vec2, u16, Color)>,
     glyphs: Vec<char>,
 }
@@ -261,6 +262,19 @@ impl Ui {
         }
         layer.runs.clear();
         layer.text.clear();
+    }
+
+    pub(crate) fn formatted(&self, args: std::fmt::Arguments<'_>, draw: impl FnOnce(&str)) {
+        use std::fmt::Write;
+        let mut text = std::mem::take(&mut self.window.borrow_mut().scratch);
+        text.clear();
+        let _ = text.write_fmt(args);
+        draw(&text);
+        self.window.borrow_mut().scratch = text;
+    }
+
+    pub(crate) fn label_fmt(&self, args: std::fmt::Arguments<'_>, x: f32, y: f32, size: u16, color: Color) {
+        self.formatted(args, |text| self.label(text, x, y, size, color));
     }
 
     pub fn label(&self, text: &str, x: f32, y: f32, size: u16, color: Color) {

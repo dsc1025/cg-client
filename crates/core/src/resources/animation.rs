@@ -2,6 +2,7 @@ use super::Resources;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
 
 pub(super) fn palette_serials(root: &std::path::Path) -> Vec<u32> {
     // cg.exe 0x575638, including the reserved slot at index zero.
@@ -113,7 +114,15 @@ pub struct Archive {
     pub count: usize,
     index: PathBuf,
     rows: std::sync::OnceLock<std::collections::HashMap<u32, usize>>,
+    shared: Mutex<SharedAnimations>,
     data: PathBuf,
+}
+
+#[derive(Default)]
+struct SharedAnimations {
+    rows: std::collections::HashMap<usize, Weak<Animation>>,
+    hits: usize,
+    loads: usize,
 }
 
 pub struct Animation {
@@ -159,7 +168,7 @@ pub(super) fn archives(resources: &Resources) -> Vec<Archive> {
         if *len > 0 && *len % 12 == 0 && resources.files.contains_key(&data) {
             result.push(Archive {
                 name: name.into(), pack, count: (*len / 12) as usize,
-                index: index.clone(), data, rows: Default::default(),
+                index: index.clone(), data, rows: Default::default(), shared: Default::default(),
             });
         }
     }
@@ -174,6 +183,30 @@ impl Archive {
             std::fs::read(&self.index).unwrap_or_default().chunks_exact(12).enumerate()
                 .map(|(i, row)| (dword(row, 0), i)).collect()
         }).get(&id).copied()
+    }
+
+    pub fn load_shared(&self, row: usize) -> io::Result<Arc<Animation>> {
+        let mut cache = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(animation) = cache.rows.get(&row).and_then(Weak::upgrade) {
+            cache.hits += 1;
+            return Ok(animation);
+        }
+        let animation = Arc::new(self.load(row)?);
+        cache.rows.insert(row, Arc::downgrade(&animation));
+        cache.loads += 1;
+        Ok(animation)
+    }
+
+    pub fn animation_stats(&self) -> (usize, usize, usize, usize) {
+        let mut cache = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut bytes = 0;
+        cache.rows.retain(|_, weak| {
+            let Some(animation) = weak.upgrade() else { return false };
+            bytes += size_of::<Animation>() + animation.clips.capacity() * size_of::<Clip>();
+            bytes += animation.clips.iter().map(|clip| clip.frames.capacity() * size_of::<Frame>()).sum::<usize>();
+            true
+        });
+        (cache.hits, cache.loads, cache.rows.len(), bytes)
     }
 
     pub fn load(&self, row: usize) -> io::Result<Animation> {

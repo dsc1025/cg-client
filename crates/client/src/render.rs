@@ -10,6 +10,7 @@ struct PerfLog {
     update_peak: crate::timing::UpdateTrace,
     fonts: [FontAtlasStats; 2],
     textures: (u64, u64),
+    animations: (usize, usize),
     since: Instant,
     frames: u32,
     panels: [bool; 5],
@@ -34,6 +35,7 @@ impl PerfLog {
             update_peak: Default::default(),
             fonts: Default::default(),
             textures: (0, 0),
+            animations: (0, 0),
             since: Instant::now(), frames: 0, panels: [false; 5],
             slow: 0, worst: [Duration::ZERO; 6],
             #[cfg(windows)]
@@ -44,6 +46,10 @@ impl PerfLog {
     }
 
     fn graphics(&mut self, scenes: &crate::scene::SceneManager, line: &mut String) {
+        let (hits, loads, live, bytes) = scenes.animation_stats();
+        let (last_hits, last_loads) = std::mem::replace(&mut self.animations, (hits, loads));
+        let _ = write!(line, " | animation_hits={} animation_loads={} animation_live={live} animation_bytes={bytes} animation_hits_total={hits} animation_loads_total={loads}",
+            hits.saturating_sub(last_hits), loads.saturating_sub(last_loads));
         let (w, h) = macroquad::miniquad::window::screen_size();
         let scale = macroquad::miniquad::window::dpi_scale();
         let _ = write!(line, " | window={:.0}x{:.0} framebuffer={w:.0}x{h:.0} dpi_scale={scale:.3}",
@@ -181,6 +187,8 @@ impl Renderer {
             let fps = self.frames as f32 / self.sample_time;
             if self.show_stats {
                 self.memory = scenes.memory_stats();
+                let (_, _, live, bytes) = scenes.animation_stats();
+                let _ = write!(self.memory[2], "   Anim {live} ({:.1} KiB)", bytes as f64 / 1024.0);
                 self.stats = format!("{fps:.1} FPS");
                 #[cfg(windows)]
                 {

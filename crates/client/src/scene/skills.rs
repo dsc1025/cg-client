@@ -281,27 +281,26 @@ impl Skills {
         if self.list.len() > PAGE {
             arrows(388.0);
             ui.scrollbar(scroll_track(p),page,1,self.list.len().div_ceil(PAGE));
-            ui.label(&format!("{} / {}",page+1,self.list.len().div_ceil(PAGE)),p.x+PADDING+80.0,p.y+411.0,18,WHITE);
+            ui.label_fmt(format_args!("{} / {}",page+1,self.list.len().div_ceil(PAGE)),p.x+PADDING+80.0,p.y+411.0,18,WHITE);
         }
         for (i,&slot) in self.order.iter().skip(page*PAGE).take(PAGE).enumerate() {
             let skill = &self.list[&slot];
-            let name: String = skill.name.chars().take(6).collect();
-            ui.button(row(p,i),&format!("{name}  Lv.{}",skill.level),Some(slot)==self.selected);
+            ui.formatted(format_args!("{:.6}  Lv.{}",skill.name,skill.level),
+                |label| ui.button(row(p,i),label,Some(slot)==self.selected));
         }
         let Some(slot) = self.selected else {
             ui.label("暂无技能，可向技能师学习",x,p.y+88.0,18,LIGHTGRAY);
             return;
         };
         let skill = &self.list[&slot];
-        ui.label(&format!("{}    等级 {} / {}",skill.name,skill.level,skill.limit),x,p.y+82.0,20,GOLD);
-        ui.label(&format!("经验 {} / {}    占用 {} 格",skill.exp,skill.next,skill.slots),x,p.y+114.0,18,WHITE);
+        ui.label_fmt(format_args!("{}    等级 {} / {}",skill.name,skill.level,skill.limit),x,p.y+82.0,20,GOLD);
+        ui.label_fmt(format_args!("经验 {} / {}    占用 {} 格",skill.exp,skill.next,skill.slots),x,p.y+114.0,18,WHITE);
         let Some(tech) = skill.techs.get(self.index) else {
             ui.label("暂无招式",x,p.y+165.0,18,LIGHTGRAY);
             return;
         };
         arrows(140.0);
-        let name: String = tech.name.chars().take(((w-100.0)/18.0) as usize).collect();
-        ui.label(&name,x+50.0,p.y+163.0,18,WHITE);
+        ui.label_fmt(format_args!("{:.*}",((w-100.0)/18.0) as usize,tech.name),x+50.0,p.y+163.0,18,WHITE);
         ui.spans(x,p.y+198.0,18,&[
             (&format!("招式 {}/{}    等级 {}    ",self.index+1,skill.techs.len(),tech.level),SKYBLUE),
             (&format!("MP {}",tech.cost),if mp.is_some_and(|n| n < tech.cost) { ORANGE } else { WHITE }),
@@ -313,7 +312,7 @@ impl Skills {
             arrows(330.0);
             let target = bag.targets().find(|(s,_)| Some(*s)==self.target)
                 .map(|(s,name)| format!("第 {} 格  {}",s-7,name)).unwrap_or_else(|| "背包没有物品".into());
-            ui.label(&target.chars().take(((w-100.0)/17.0) as usize).collect::<String>(),x+50.0,p.y+352.0,17,WHITE);
+            ui.label_fmt(format_args!("{:.*}",((w-100.0)/17.0) as usize,target),x+50.0,p.y+352.0,17,WHITE);
         }
         let hint = if self.pending.is_some() { "等待工作结果" }
             else if !tech.enabled { "未满足使用条件" }

@@ -5,7 +5,7 @@ use macroquad::prelude::*;
 use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, clicked}};
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Pet {
     name: String,
     title: String,
@@ -19,7 +19,9 @@ impl Pet {
         if self.title.is_empty() { &self.name } else { &self.title }
     }
 
-    fn apply(&mut self, mask: u32, fields: &mut std::str::SplitTerminator<'_, char>) -> Option<()> {
+    fn apply(slot: &mut Option<Self>, mask: u32, fields: &mut std::str::SplitTerminator<'_, char>) -> Option<()> {
+        let mut values = slot.as_ref().map_or([0; 26], |pet| pet.values);
+        let (mut name, mut title) = (None, None);
         for bit in 1..=25 {
             if mask & (1 << bit) == 0 { continue; }
             let required = match bit {
@@ -32,12 +34,17 @@ impl Pet {
             if required != 0 && mask & required != 0 && mask & required != required { continue; }
             let field = fields.next()?;
             match bit {
-                22 => self.name = field.to_owned(),
-                23 => self.title = field.to_owned(),
-                _ => self.values[bit] = field.parse().ok()?,
+                22 => name = Some(field),
+                23 => title = Some(field),
+                _ => values[bit] = field.parse().ok()?,
             }
         }
-        fields.next().is_none().then_some(())
+        if fields.next().is_some() { return None; }
+        let pet = slot.get_or_insert_default();
+        pet.values = values;
+        if let Some(name) = name { name.clone_into(&mut pet.name); }
+        if let Some(title) = title { title.clone_into(&mut pet.title); }
+        Some(())
     }
 }
 
@@ -126,14 +133,16 @@ impl Pets {
             if fields.next().is_some() { return None; }
             pet.details = details;
         } else if op == "OBee" {
-            let fields: Vec<_> = body.split_terminator('|').collect();
-            let rows = fields.chunks_exact(8);
-            if !rows.remainder().is_empty() { return None; }
+            let mut fields = body.split_terminator('|');
             let mut skills = Vec::new();
-            for f in rows {
-                let index = f[0].parse::<usize>().ok()?;
+            while let Some(field) = fields.next() {
+                let index = field.parse::<usize>().ok()?;
                 if index >= 10 { return None; }
-                skills.push((index,f[2].to_owned(),f[4].parse().ok()?,f[6].parse::<i32>().ok()? as u32));
+                let name = fields.nth(1)?;
+                let cost = fields.nth(1)?.parse().ok()?;
+                let flags = fields.nth(1)?.parse::<i32>().ok()? as u32;
+                fields.next()?;
+                skills.push((index, name.to_owned(), cost, flags));
             }
             slot.as_mut()?.skills = skills;
         } else {
@@ -143,13 +152,12 @@ impl Pets {
             if mask == 0 { *slot = None; }
             else {
                 if slot.is_none() && mask != 1 { return Some(()); }
-                let mut pet = slot.clone().unwrap_or_default();
-                pet.apply(if mask == 1 { u32::MAX } else { mask }, &mut fields)?;
+                Pet::apply(slot, if mask == 1 { u32::MAX } else { mask }, &mut fields)?;
+                let pet = slot.as_ref()?;
                 if i == self.selected && self.pending.is_some_and(|(n,_)| n == pet.values[24] & 15) {
                     self.pending = None;
                     self.notice.clear();
                 }
-                *slot = Some(pet);
             }
             if self.slots[self.selected].is_none() {
                 self.selected = self.slots.iter().position(Option::is_some).unwrap_or(0);
@@ -276,11 +284,10 @@ impl Pets {
         self.frame.draw(ui,p,1.0,"宠物状态",284.0);
         ui.button(skills(p),"技能",self.show_skills);
         for (i,slot) in self.slots.iter().enumerate() {
-            let label = slot.as_ref().map_or_else(|| "空位".into(),|pet| {
-                let name: String = pet.label().chars().take(5).collect();
-                format!("{name}  {}",STATES[(pet.values[24] & 3) as usize])
-            });
-            ui.button(row(p,i),&label,i==self.selected && slot.is_some());
+            if let Some(pet) = slot {
+                ui.formatted(format_args!("{:.5}  {}",pet.label(),STATES[(pet.values[24] & 3) as usize]),
+                    |label| ui.button(row(p,i),label,i==self.selected));
+            } else { ui.button(row(p,i),"空位",false); }
         }
         let Some(pet) = &self.slots[self.selected] else {
             ui.label("暂无宠物",p.x+PADDING+210.0,p.y+82.0,18,LIGHTGRAY);
@@ -296,8 +303,7 @@ impl Pets {
         }
         if self.abandoning {
             ui.button_sized(state(p,0),"确认放弃",true,17);
-            let name: String = pet.label().chars().take(8).collect();
-            ui.label(&format!("放弃 {name}？其他人可能拾取！"),p.x+116.0,p.y+406.0,16,GOLD);
+            ui.label_fmt(format_args!("放弃 {:.8}？其他人可能拾取！",pet.label()),p.x+116.0,p.y+406.0,16,GOLD);
             ui.button(abandon(p),"取消",false);
         } else {
             for (i,label) in STATES.iter().enumerate() { ui.button(state(p,i),label,v[24]&15==i as i32); }
@@ -310,8 +316,8 @@ impl Pets {
             if pet.skills.is_empty() { ui.label("暂无技能",x,p.y+104.0,18,LIGHTGRAY); }
             for (i,(slot,name,cost,_)) in pet.skills.iter().enumerate() {
                 let y = p.y+104.0+i as f32*27.0;
-                ui.label(&format!("{:02}   {}",slot+1,name),x,y,18,WHITE);
-                ui.label(&cost.to_string(),p.x+p.w-88.0,y,18,WHITE);
+                ui.label_fmt(format_args!("{:02}   {}",slot+1,name),x,y,18,WHITE);
+                ui.label_fmt(format_args!("{cost}"),p.x+p.w-88.0,y,18,WHITE);
             }
             return;
         }
@@ -319,26 +325,25 @@ impl Pets {
             let labels = ["体力","力量","强度","速度","魔法","必杀","反击","命中","闪躲",
                 "抗毒","抗昏睡","抗石化","抗酒醉","抗混乱","抗遗忘"];
             for (i,label) in labels.iter().enumerate() {
-                let n = pet.details[i].map_or_else(|| "—".to_owned(),|n| n.to_string());
                 let left = x+(i/8) as f32*(p.w-210.0-2.0*PADDING)*0.5;
                 let y = p.y+84.0+(i%8) as f32*36.0;
                 ui.label(label,left,y,18,LIGHTGRAY);
-                ui.label(&n,left+82.0,y,18,WHITE);
+                if let Some(n) = pet.details[i] {
+                    ui.label_fmt(format_args!("{n}"),left+82.0,y,18,WHITE);
+                } else { ui.label("—",left+82.0,y,18,WHITE); }
             }
             return;
         }
-        let lines = [
-            format!("HP  {} / {}     MP  {} / {}",v[3],v[4],v[5],v[6]),
-            format!("等级 {}    经验 {} / {}",v[9],v[7],v[8]),
-            format!("攻击 {}    防御 {}    敏捷 {}",v[10],v[11],v[12]),
-            format!("精神 {}    回复 {}    忠诚 {}",v[13],v[14],v[15]),
-            format!("地 {}    水 {}    火 {}    风 {}",v[16],v[17],v[18],v[19]),
-        ];
-        for (i,line) in lines.iter().enumerate() { ui.label(line,x,p.y+81.0+i as f32*28.0,18,WHITE); }
+        let line = |i: usize, text: std::fmt::Arguments<'_>| ui.label_fmt(text,x,p.y+81.0+i as f32*28.0,18,WHITE);
+        line(0,format_args!("HP  {} / {}     MP  {} / {}",v[3],v[4],v[5],v[6]));
+        line(1,format_args!("等级 {}    经验 {} / {}",v[9],v[7],v[8]));
+        line(2,format_args!("攻击 {}    防御 {}    敏捷 {}",v[10],v[11],v[12]));
+        line(3,format_args!("精神 {}    回复 {}    忠诚 {}",v[13],v[14],v[15]));
+        line(4,format_args!("地 {}    水 {}    火 {}    风 {}",v[16],v[17],v[18],v[19]));
         ui.label("宠物技能 / MP",x,p.y+230.0,18,SKYBLUE);
         if pet.skills.is_empty() { ui.label("暂无技能",x,p.y+256.0,16,LIGHTGRAY); }
         for (i,(_,name,cost,_)) in pet.skills.iter().enumerate() {
-            ui.label(&format!("{}  {cost}",name.chars().take(7).collect::<String>()),
+            ui.label_fmt(format_args!("{name:.7}  {cost}"),
                 x+(i/5) as f32*(p.w-210.0-2.0*PADDING)*0.5,p.y+256.0+(i%5) as f32*24.0,16,WHITE);
         }
     }

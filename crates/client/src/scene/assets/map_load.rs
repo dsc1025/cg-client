@@ -57,7 +57,7 @@ impl MapLoad {
                         bytes = 0;
                     }
                     let start = Instant::now();
-                    let result = graphic.animation_rgba(reader.palette.as_ref(), selected.as_deref());
+                    let result = graphic.animation_rgba(reader.palette.as_deref(), selected.as_deref());
                     decode += start.elapsed();
                     let Ok(rgba) = result else { continue };
                     decoded += 1;

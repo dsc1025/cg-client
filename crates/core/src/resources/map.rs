@@ -206,21 +206,21 @@ impl Resources {
     }
 
     fn tile_builder(&self) -> impl FnOnce(&mut MapLoadStats) -> io::Result<TileIndex> + Send + 'static + use<> {
-        let sources: Vec<_> = self.packs.iter().map(|p| (p.index.clone(), p.name.clone())).collect();
+        let sources = self.packs.clone();
         let serials = self.palette_serials.clone();
         move |stats| {
             let start = Instant::now();
             let before = stats.index_read;
             let mut tiles = TileIndex::new();
-            let palettes: std::collections::HashSet<_> = serials.into_iter().collect();
-            let priorities: Vec<_> = sources.iter().map(|(_, name)| {
-                let family = super::pack_family(name);
+            let palettes: std::collections::HashSet<_> = serials.iter().copied().collect();
+            let priorities: Vec<_> = sources.iter().map(|source| {
+                let family = super::pack_family(&source.name);
                 ["GraphicInfo", "GraphicInfoEx", "GraphicInfoV2", "GraphicInfoV3",
                  "GraphicInfo_PUK2", "GraphicInfo_PUK3", "GraphicInfo_Joy",
                  "GraphicInfo_Joy_EX", "GraphicInfo_Joy_CH1"].iter().position(|&s| s == family)
             }).collect();
-            for (pack, (path, _)) in sources.iter().enumerate() {
-                let bytes = timed(&mut stats.index_read, || fs::read(path))?;
+            for (pack, source) in sources.iter().enumerate() {
+                let bytes = timed(&mut stats.index_read, || fs::read(&source.index))?;
                 stats.index_files += 1;
                 for (row, entry) in bytes.chunks_exact(40).enumerate() {
                     let serial = dword(entry, 36);

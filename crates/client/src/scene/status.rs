@@ -14,7 +14,7 @@ const DETAIL_BITS: [u32; 18] = [
     0x4000, 0xc000, 0x10000, 0x20000, 0x40000,
 ];
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Player {
     name: String,
     title: String,
@@ -27,38 +27,49 @@ struct Player {
 }
 
 impl Player {
-    fn apply(&mut self, op: &str, text: &str) -> Option<()> {
+    fn apply(&mut self, op: &str, text: &str) -> Option<u32> {
+        let mut mask = 0;
         match op {
             "kg" => self.points = integer(text.trim())?,
-            "jv" => self.job = text.split_once(' ')?.1.to_owned(),
+            "jv" => text.split_once(' ')?.1.clone_into(&mut self.job),
             "aPc" | "UU" => {
                 let mut fields = text.split_terminator('|');
-                let mask = match integer(fields.next()?)? {
+                mask = match integer(fields.next()?)? {
                     1 => u32::MAX,
                     n => n as u32,
                 };
                 if op == "aPc" {
-                    for (i, slot) in self.basic.iter_mut().enumerate() {
+                    let mut basic = self.basic;
+                    for (i, slot) in basic.iter_mut().enumerate() {
                         if mask & (2u32 << i) != 0 { *slot = Some(fields.next()?.parse().ok()?); }
                     }
-                    if mask & (1 << 29) != 0 { self.name = fields.next()?.to_owned(); }
-                    if mask & (1 << 30) != 0 { self.title = fields.next()?.to_owned(); }
-                    if mask & (1 << 27) != 0 {
-                        if let Some(value) = fields.next() { self.crystal = Some(value.parse().ok()?); }
-                    }
+                    let name = if mask & (1 << 29) != 0 { Some(fields.next()?) } else { None };
+                    let title = if mask & (1 << 30) != 0 { Some(fields.next()?) } else { None };
+                    let crystal = if mask & (1 << 27) != 0 {
+                        fields.next().map(str::parse::<i32>).transpose().ok()?
+                    } else { None };
+                    if fields.next().is_some() { return None; }
+                    self.basic = basic;
+                    if let Some(name) = name { name.clone_into(&mut self.name); }
+                    if let Some(title) = title { title.clone_into(&mut self.title); }
+                    if let Some(value) = crystal { self.crystal = Some(value); }
                 } else {
-                    for (slot, bits) in self.detail.iter_mut().zip(DETAIL_BITS) {
+                    let mut detail = self.detail;
+                    let mut extra = self.extra;
+                    for (slot, bits) in detail.iter_mut().zip(DETAIL_BITS) {
                         if mask & bits == bits { *slot = Some(fields.next()?.parse().ok()?); }
                     }
                     if mask & 0x60000 == 0x60000 {
-                        for slot in &mut self.extra { *slot = Some(fields.next()?.parse().ok()?); }
+                        for slot in &mut extra { *slot = Some(fields.next()?.parse().ok()?); }
                     }
+                    if fields.next().is_some() { return None; }
+                    self.detail = detail;
+                    self.extra = extra;
                 }
-                if fields.next().is_some() { return None; }
             }
             _ => return None,
         }
-        Some(())
+        Some(mask)
     }
 }
 
@@ -76,8 +87,15 @@ pub struct Status {
     notice: String,
 }
 
-fn value(n: Option<i32>) -> String {
-    n.map_or_else(|| "—".into(), |v| v.to_string())
+struct Value(Option<i32>);
+
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(n) => write!(f, "{n}"),
+            None => f.write_str("—"),
+        }
+    }
 }
 
 
@@ -140,36 +158,36 @@ impl Status {
             if self.titles.receive(text).is_none() { log::warn!("Invalid title list"); }
             return;
         }
-        let mut next = self.player.clone();
-        if next.apply(op, text).is_none() {
+        let points = self.player.points;
+        let level = self.player.basic[14];
+        let base = [4, 5, 6, 7, 8].map(|i| self.player.basic[i]);
+        let Some(mask) = self.player.apply(op, text) else {
             log::warn!("Invalid player status packet {op}");
             return;
-        }
+        };
         if op == "kg" {
             if let Some(time) = self.pending {
                 if get_time()-time > 10.0 {
                     self.stop_allocation("加点超时，已停止后续分配，请核对点数");
-                } else if self.player.points.checked_sub(1) == Some(next.points) {
+                } else if points.checked_sub(1) == Some(self.player.points) {
                     self.allocation.pop_front();
                     self.submit_next(connection);
                 } else {
                     self.stop_allocation("加点中断，已生效的点数保留，请核对属性");
                 }
-            } else if !self.allocation.is_empty() && next.points != self.player.points {
+            } else if !self.allocation.is_empty() && points != self.player.points {
                 self.stop_allocation("剩余点数已变化，请重新分配");
             }
         }
         if op == "aPc" {
-            if self.pending.is_none() && !self.allocation.is_empty() && next.basic[4..9] != self.player.basic[4..9] {
+            if self.pending.is_none() && !self.allocation.is_empty() && base != self.player.basic[4..9] {
                 self.stop_allocation("属性已变化，请重新分配");
             }
-            if let (Some(old),Some(level)) = (self.player.basic[14],next.basic[14]) {
+            if let (Some(old),Some(level)) = (level,self.player.basic[14]) {
                 if level > old { self.notice = format!("角色升至 Lv.{level}"); }
             }
-            let mask = text.split('|').next().and_then(integer).unwrap_or(0);
-            self.titles.acknowledge(if mask == 1 { -1 } else { mask }, &next);
+            self.titles.acknowledge(mask as i32, &self.player);
         }
-        self.player = next;
     }
 
     pub fn hide(&mut self) {
@@ -262,7 +280,7 @@ impl Status {
             _ => 0.0,
         };
         ui.progress(p,fraction,tint);
-        ui.label(&format!("{name}   {} / {}",value(current),value(max)),p.x+9.0,p.y+20.0,18,WHITE);
+        ui.label_fmt(format_args!("{name}   {} / {}",Value(current),Value(max)),p.x+9.0,p.y+20.0,18,WHITE);
     }
 
     pub fn draw(&self, ui: &Ui) {
@@ -272,13 +290,15 @@ impl Status {
         let b = &data.basic;
         let d = &data.detail;
         let col = p.w/3.0;
-        self.frame.draw(ui,p,1.0,&format!("状态    {}    Lv.{}    {}",data.name,value(b[14]),data.job),0.0);
+        ui.formatted(format_args!("状态    {}    Lv.{}    {}",data.name,Value(b[14]),data.job),
+            |text| self.frame.draw(ui,p,1.0,text,0.0));
         if self.titles.open { self.titles.draw(ui,p,data); return; }
         let title = if !data.title.is_empty() && data.basic[27].is_none_or(|s| s < 0) {
             format!("自定称号  {}",data.title)
         } else { self.titles.current(data) };
         let limit = ((position(p).x-p.x-PADDING-6.0)/17.0) as usize;
-        ui.label(&title.chars().take(limit).collect::<String>(),p.x+PADDING,p.y+CONTENT_TOP+14.0,17,LIGHTGRAY);
+        let end = title.char_indices().nth(limit).map_or(title.len(), |(i,_)| i);
+        ui.label(&title[..end],p.x+PADDING,p.y+CONTENT_TOP+14.0,17,LIGHTGRAY);
         let row_label = match (self.row_pending,self.front) {
             (Some(_),_) => "切换中…",
             (_,Some(true)) => "前排 → 后排",
@@ -290,14 +310,14 @@ impl Status {
         let half = (p.w-2.0*PADDING-12.0)*0.5;
         self.meter(ui,Rect::new(p.x+PADDING,p.y+CONTENT_TOP+26.0,half,28.0),0,"生命 HP",Color::from_rgba(157,55,69,255));
         self.meter(ui,Rect::new(p.x+PADDING+12.0+half,p.y+CONTENT_TOP+26.0,half,28.0),2,"魔力 MP",Color::from_rgba(36,94,158,255));
-        ui.label(&format!("经验  {} / {}",value(b[12]),value(b[13])),p.x+PADDING,p.y+CONTENT_TOP+77.0,18,WHITE);
-        ui.label(&format!("金币  {}",value(self.gold())),p.x+PADDING+12.0+half,p.y+CONTENT_TOP+77.0,18,GOLD);
+        ui.label_fmt(format_args!("经验  {} / {}",Value(b[12]),Value(b[13])),p.x+PADDING,p.y+CONTENT_TOP+77.0,18,WHITE);
+        ui.label_fmt(format_args!("金币  {}",Value(self.gold())),p.x+PADDING+12.0+half,p.y+CONTENT_TOP+77.0,18,GOLD);
         let row = |column: usize, i: usize, label: &str, v: Option<i32>| {
             let x = p.x+PADDING+column as f32*col;
             let spacing = if column == 2 { 23.0 } else { 27.0 };
             let y = p.y+CONTENT_TOP+135.0+i as f32*spacing;
             ui.label(label,x,y,18,LIGHTGRAY);
-            ui.label(&value(v),x+74.0,y,18,WHITE);
+            ui.label_fmt(format_args!("{}",Value(v)),x+74.0,y,18,WHITE);
         };
         for (i, name) in ["基础能力","战斗能力","修正与抗性"].iter().enumerate() {
             ui.label(name,p.x+PADDING+i as f32*col,p.y+CONTENT_TOP+106.0,19,SKYBLUE);
@@ -309,7 +329,7 @@ impl Status {
             let y = p.y+CONTENT_TOP+135.0+i as f32*27.0;
             ui.label(BASE[i],p.x+PADDING,y,18,LIGHTGRAY);
             let amount = if preview { b[4+i].map(|v| v.saturating_add(added)) } else { b[4+i] };
-            ui.label(&value(amount),p.x+PADDING+54.0,y,18,if preview { GOLD } else { WHITE });
+            ui.label_fmt(format_args!("{}",Value(amount)),p.x+PADDING+54.0,y,18,if preview { GOLD } else { WHITE });
             row(1,i,COMBAT[i],b[15+i]);
             if preview { ui.button_sized(minus(p,i),"-",false,18); }
             if remaining > 0 && self.pending.is_none() { ui.button_sized(plus(p,i),"+",false,18); }
@@ -319,18 +339,18 @@ impl Status {
         row(1,6,"声望",b[21]);
         row(1,7,"受伤",d[11]);
         for (i,label) in RESIST.iter().enumerate() { row(2,i,label,d[i]); }
-        let elements = format!("地 {}    水 {}    火 {}    风 {}",value(b[22]),value(b[23]),value(b[24]),value(b[25]));
-        ui.label(&elements,p.x+PADDING,p.y+CONTENT_TOP+351.0,18,SKYBLUE);
+        ui.label_fmt(format_args!("地 {}    水 {}    火 {}    风 {}",Value(b[22]),Value(b[23]),Value(b[24]),Value(b[25])),
+            p.x+PADDING,p.y+CONTENT_TOP+351.0,18,SKYBLUE);
         if self.pending.is_some() {
-            ui.label(&format!("正在加点，尚有 {} 点待确认",self.allocation.len()),
+            ui.label_fmt(format_args!("正在加点，尚有 {} 点待确认",self.allocation.len()),
                 p.x+PADDING,p.y+CONTENT_TOP+385.0,18,GOLD);
         } else if !self.allocation.is_empty() {
-            ui.label(&format!("已分配 {} 点    剩余 {} 点",self.allocation.len(),remaining),
+            ui.label_fmt(format_args!("已分配 {} 点    剩余 {} 点",self.allocation.len(),remaining),
                 p.x+PADDING,p.y+CONTENT_TOP+385.0,18,GOLD);
             ui.button(accept(p),"确认",true);
             ui.button(cancel(p),"取消",false);
         } else {
-            ui.label(&format!("剩余点数  {}    {}",data.points,self.notice),p.x+PADDING,p.y+CONTENT_TOP+385.0,18,GOLD);
+            ui.label_fmt(format_args!("剩余点数  {}    {}",data.points,self.notice),p.x+PADDING,p.y+CONTENT_TOP+385.0,18,GOLD);
         }
     }
 }

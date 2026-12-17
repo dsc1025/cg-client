@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const RECORD_SIZE: u64 = 40;
 const CACHE_LIMIT: usize = 16 * 1024 * 1024;
@@ -21,7 +22,6 @@ fn pack_family(name: &str) -> &str {
     }
 }
 
-#[derive(Clone)]
 pub struct GraphicPack {
     pub name: String,
     pub count: u64,
@@ -38,14 +38,16 @@ pub struct Graphic {
 }
 
 pub struct GraphicReader {
-    packs: Vec<(GraphicPack, Option<(File, File)>)>,
-    pub palette: Option<Palette>,
+    packs: Arc<[GraphicPack]>,
+    files: Vec<Option<(File, File)>>,
+    pub palette: Option<Arc<Palette>>,
 }
 
 impl GraphicReader {
     pub fn read(&mut self, pack: usize, row: u64) -> io::Result<Graphic> {
-        let (pack, files) = self.packs.get_mut(pack)
+        let files = self.files.get_mut(pack)
             .ok_or_else(|| io::Error::other("Unknown graphic pack"))?;
+        let pack = &self.packs[pack];
         if files.is_none() {
             *files = Some((File::open(&pack.index)?, File::open(&pack.data)?));
         }
@@ -56,8 +58,8 @@ impl GraphicReader {
 
 #[derive(Default)]
 pub struct Resources {
-    palettes: Vec<(String, Palette)>,
-    palette_serials: Vec<u32>,
+    palettes: Vec<(String, Arc<Palette>)>,
+    palette_serials: Arc<[u32]>,
     animation_palettes: BTreeMap<u16, Option<std::sync::Arc<Palette>>>,
     active_palette: usize,
     pub animations: Vec<animation::Archive>,
@@ -68,7 +70,7 @@ pub struct Resources {
     tile_worker: Option<std::thread::JoinHandle<(io::Result<map::TileIndex>, map::MapLoadStats)>>,
     tile_report: Option<io::Result<map::MapLoadStats>>,
     files: BTreeMap<PathBuf, u64>,
-    packs: Vec<GraphicPack>,
+    packs: Arc<[GraphicPack]>,
     cache: VecDeque<((usize, u64), Graphic)>,
     cached_bytes: usize,
 }
@@ -85,13 +87,14 @@ impl Resources {
         if maps.is_dir() {
             resources.scan(&maps)?;
         }
+        let mut packs = Vec::new();
         for (index, len) in &resources.files {
             let Some(name) = index.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
             if name.to_ascii_lowercase().ends_with(".cgp") {
                 if let Ok(palette) = Palette::load(index) {
-                    resources.palettes.push((name.to_owned(), palette));
+                    resources.palettes.push((name.to_owned(), Arc::new(palette)));
                 }
             }
             let Some(suffix) = name.strip_prefix("GraphicInfo") else {
@@ -104,15 +107,16 @@ impl Resources {
             if !resources.files.contains_key(&data) || *len == 0 || *len % RECORD_SIZE != 0 {
                 continue;
             }
-            resources.packs.push(GraphicPack {
+            packs.push(GraphicPack {
                 name: name.to_owned(),
                 count: *len / RECORD_SIZE,
                 index: index.clone(),
                 data,
             });
         }
+        resources.packs = packs.into();
         resources.select_palette("palet_00.cgp");
-        resources.palette_serials = animation::palette_serials(root);
+        resources.palette_serials = animation::palette_serials(root).into();
         resources.animations = animation::archives(&resources);
         resources.maps = map::catalog(&resources, &maps);
         for id in (101..=118).chain(133..=140).chain(251..=260) {
@@ -186,8 +190,9 @@ impl Resources {
 
     pub fn graphic_reader(&self) -> GraphicReader {
         GraphicReader {
-            packs: self.packs.iter().map(|pack| (pack.clone(), None)).collect(),
-            palette: self.palettes.get(self.active_palette).map(|p| p.1.clone()),
+            packs: Arc::clone(&self.packs),
+            files: (0..self.packs.len()).map(|_| None).collect(),
+            palette: self.palettes.get(self.active_palette).map(|p| Arc::clone(&p.1)),
         }
     }
 
@@ -238,7 +243,7 @@ impl Resources {
             self.cached_bytes += graphic.bytes.len();
             self.cache.push_front((key, graphic));
         }
-        Ok((&self.cache[0].1, hit.is_some(), self.palettes.get(self.active_palette).map(|p| &p.1)))
+        Ok((&self.cache[0].1, hit.is_some(), self.palettes.get(self.active_palette).map(|p| p.1.as_ref())))
     }
 }
 

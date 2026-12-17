@@ -11,7 +11,7 @@ use crate::render::sprite::draw_sprites;
 pub struct Viewer {
     archive: usize,
     row: usize,
-    animation: Result<Animation, String>,
+    animation: Result<std::sync::Arc<Animation>, String>,
     clip: usize,
     playback: Playback,
     looping: bool,
@@ -39,7 +39,7 @@ impl Viewer {
         self.playback = Playback::default();
         self.animation = resources.animations.get(self.archive)
             .ok_or_else(|| "No animation packs found".to_owned())
-            .and_then(|pack| pack.load(self.row).map_err(|e| e.to_string()));
+            .and_then(|pack| pack.load_shared(self.row).map_err(|e| e.to_string()));
         if let Err(error) = &self.animation {
             log::warn!("Animation {} row {}: {error}", self.archive, self.row);
         }

@@ -18,7 +18,7 @@ pub(super) use battle::Battle;
 pub(super) use online::Online;
 
 struct Actor {
-    animation: Animation,
+    animation: std::sync::Arc<Animation>,
     pack: usize,
     clip: usize,
     player: Playback,
@@ -91,7 +91,7 @@ impl RolePreview {
 impl Actor {
     fn load(resources: &Resources) -> Option<Self> {
         let archive = resources.animations.first()?;
-        let animation = archive.load(archive.find(100000)?).map_err(|err| log::warn!("Actor: {err}")).ok()?;
+        let animation = archive.load_shared(archive.find(100000)?).map_err(|err| log::warn!("Actor: {err}")).ok()?;
         Some(Self { animation, pack: archive.pack, clip: 0, player: Playback::default(), name_height: None })
     }
 
@@ -192,7 +192,9 @@ impl Level {
                     let layer = if !object || pic.ground { Layer::Ground }
                         else if pic.footprint == (1,1) { Layer::Object }
                         else { Layer::Scenery(pic.footprint.0,pic.footprint.1) };
-                    if self.loading.is_none() { self.textures.prepare(pic.key, resources); }
+                    if object && matches!(self.map.id, 1000 | 30149) && online::STONE_PLAQUES.iter().any(|p| p.0 == id) {
+                        self.textures.prepare_entity(pic.key, 0, resources);
+                    } else if self.loading.is_none() { self.textures.prepare(pic.key, resources); }
                     self.visible.push((tile, pic, layer));
                 }
             }
@@ -245,9 +247,9 @@ impl Level {
 
     fn draw(&self, actor: Option<&Actor>, collision: bool, resources: &Resources, online: Option<&Online>) {
         let view = self.aligned_view();
-        let mut sprites = Vec::with_capacity(self.visible.len() + 1);
-        for &(tile, pic, layer) in &self.visible {
-            let Some(image) = self.textures.get(pic.key) else { continue };
+        let plaque = online.and_then(Online::hovered_plaque);
+        let sprites = self.visible.iter().filter_map(|&(tile, ref pic, layer)| {
+            let image = self.textures.get(pic.key)?;
             let mut sprite = image.sprite(tile.center(), layer);
             if let Some([x, y, w, h]) = pic.crop {
                 sprite.source = Rect::new(x as f32, y as f32, w as f32, h as f32);
@@ -270,8 +272,12 @@ impl Level {
                     sprite.tint = if cell.exit { GOLD } else if cell.walkable { GREEN } else { RED };
                 }
             }
-            sprites.push(sprite);
-        }
+            if plaque == Some(tile) && layer != Layer::Ground {
+                sprite.tint = Color::new(1.0, 1.0, 0.72, sprite.tint.a);
+            }
+            Some(sprite)
+        });
+        let mut player = None;
         let mut marker = None;
         if let Some(walker) = &self.walker {
             let pos = walker.position();
@@ -279,13 +285,12 @@ impl Level {
                 a.pack, &a.animation.clips[a.clip], a.player.index, pos,
             )) {
                 if online.is_some() { self.align_actor(&mut sprite, view); }
-                sprites.push(sprite);
+                player = Some(sprite);
             } else {
                 marker = Some(self.camera.project(pos, view));
             }
         }
-        if let Some(world) = online { world.add_sprites(&mut sprites); }
-        draw_sprites(&self.camera, view, sprites);
+        draw_sprites(&self.camera, view, sprites.chain(player).chain(online.into_iter().flat_map(Online::sprites)));
         if let Some(p) = marker { draw_circle(p.x, p.y, 8.0, ORANGE); }
         if let Some(goal) = self.walker.as_ref().and_then(Walker::destination) {
             self.outline(goal, GOLD);

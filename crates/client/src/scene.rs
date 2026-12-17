@@ -56,6 +56,13 @@ impl SceneManager {
         }
     }
 
+    pub fn animation_stats(&self) -> (usize, usize, usize, usize) {
+        self.resources.animations.iter().fold((0, 0, 0, 0), |(hits, loads, live, bytes), archive| {
+            let (h, l, n, b) = archive.animation_stats();
+            (hits + h, loads + l, live + n, bytes + b)
+        })
+    }
+
     pub fn memory_stats(&self) -> [String; 3] {
         const MIB: f64 = 1_048_576.0;
         let (map, mini) = match &self.current {
