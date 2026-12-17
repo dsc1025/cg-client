@@ -1,3 +1,5 @@
+pub(crate) mod font;
+use font::Font;
 use macroquad::prelude::*;
 use macroquad::miniquad::window;
 use crate::input::FrameInput;
@@ -11,7 +13,23 @@ fn text_origin(x: f32, y: f32) -> Vec2 {
 
 pub fn aligned_text(text: &str, x: f32, y: f32, size: f32, color: Color) {
     let p = text_origin(x, y);
-    draw_text(text, p.x, p.y, size, color);
+    paint(Font::main().as_ref(), text, p, size as u16, color);
+}
+
+pub(crate) fn text_width(text: &str, size: u16) -> f32 {
+    measure(Font::main().as_ref(), text, size)
+}
+
+fn measure(font: Option<&Font>, text: &str, size: u16) -> f32 {
+    font.map_or_else(|| measure_text(text, None, size, 1.0).width, |f| f.width(text, size))
+}
+
+fn paint(font: Option<&Font>, text: &str, p: Vec2, size: u16, color: Color) {
+    if let Some(font) = font {
+        font.draw(text, p.x, p.y, size, color);
+    } else {
+        draw_text(text, p.x, p.y, size as f32, color);
+    }
 }
 
 pub fn scroll_to(input: &FrameInput, track: Rect, last: usize) -> Option<usize> {
@@ -172,7 +190,6 @@ struct WindowText {
     text: String,
     scratch: String,
     runs: Vec<(std::ops::Range<usize>, Vec2, u16, Color)>,
-    glyphs: Vec<char>,
 }
 
 pub(crate) struct TextLayer<'a>(&'a Ui);
@@ -194,35 +211,24 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub(crate) fn font_stats(&self) -> [Option<macroquad::text::FontAtlasStats>; 2] {
-        let main = self.font.as_ref().map(Font::atlas_stats)
-            .unwrap_or_else(|| macroquad::text::get_default_font().atlas_stats());
-        [Some(main), self.title_font.as_ref().map(Font::atlas_stats)]
+    pub(crate) fn font_stats(&self) -> [Option<font::FontAtlasStats>; 2] {
+        [self.font.as_ref().map(Font::stats), self.title_font.as_ref().map(Font::stats)]
     }
 
     pub fn new(path: Option<&std::path::Path>) -> Self {
-        let mut font = path.into_iter().chain([
+        let font = path.into_iter().chain([
             std::path::Path::new("C:/Windows/Fonts/msyh.ttc"),
             std::path::Path::new("C:/Windows/Fonts/simhei.ttf"),
             std::path::Path::new("/System/Library/Fonts/PingFang.ttc"),
             std::path::Path::new("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
-        ]).find_map(|p| {
-            let bytes = std::fs::read(p).ok()?;
-            load_ttf_font_from_bytes(&bytes).ok()
-        });
-        if let Some(font) = &mut font {
-            font.set_filter(macroquad::miniquad::FilterMode::Nearest);
-            macroquad::text::set_default_font(font.clone());
+        ]).find_map(|p| Font::load(std::fs::read(p).ok()?));
+        if let Some(font) = &font {
+            font.set_main();
         } else {
-            macroquad::text::get_default_font().set_filter(macroquad::miniquad::FilterMode::Nearest);
             log::warn!("No Chinese font found, configure font_file");
         }
-        let mut title_font = std::fs::read("C:/Windows/Fonts/georgiab.ttf").ok()
-            .and_then(|bytes| load_ttf_font_from_bytes(&bytes).ok());
-        if let Some(title) = &mut title_font {
-            title.set_filter(macroquad::miniquad::FilterMode::Nearest);
-        }
-        measure_text("CROSSGATE", title_font.as_ref().or(font.as_ref()), 52, 1.0);
+        let title_font = std::fs::read("C:/Windows/Fonts/georgiab.ttf").ok().and_then(Font::load);
+        measure(title_font.as_ref().or(font.as_ref()), "CROSSGATE", 52);
         for (size, text) in [
             (18, "状态装备技能物品宠物名片图鉴系统"),
             (18, "记住密码服务器 0123456789 /"),
@@ -230,22 +236,20 @@ impl Ui {
             (24, "Enter  -  选择服务器"),
             (36, "选择服务器账号登录"),
         ] {
-            measure_text(text, font.as_ref(), size, 1.0);
+            measure(font.as_ref(), text, size);
         }
         Self { font, title_font, skin: Skin::default(), interactive: true, window: Default::default() }
     }
 
     pub fn title(&self, text: &str, y: f32, size: u16, color: Color) {
         let font = self.title_font.as_ref().or(self.font.as_ref());
-        let width = measure_text(text, font, size, 1.0).width;
+        let width = measure(font, text, size);
         let p = text_origin((screen_width() - width) * 0.5, y);
-        draw_text_ex(text, p.x, p.y, TextParams {
-            font, font_size: size, color, ..Default::default()
-        });
+        paint(font, text, p, size, color);
     }
 
     pub fn width(&self, text: &str, size: u16) -> f32 {
-        measure_text(text, self.font.as_ref(), size, 1.0).width
+        measure(self.font.as_ref(), text, size)
     }
 
     pub(crate) fn text_layer(&self) -> TextLayer<'_> {
@@ -256,9 +260,7 @@ impl Ui {
     pub(crate) fn flush_text(&self) {
         let mut layer = self.window.borrow_mut();
         for (range, p, size, color) in &layer.runs {
-            draw_text_ex(&layer.text[range.clone()], p.x, p.y, TextParams {
-                font: self.font.as_ref(), font_size: *size, color: *color, ..Default::default()
-            });
+            paint(self.font.as_ref(), &layer.text[range.clone()], *p, *size, *color);
         }
         layer.runs.clear();
         layer.text.clear();
@@ -280,14 +282,7 @@ impl Ui {
     pub fn label(&self, text: &str, x: f32, y: f32, size: u16, color: Color) {
         if text.is_empty() { return; }
         if self.window.borrow().active {
-            if let Some(font) = &self.font {
-                let mut layer = self.window.borrow_mut();
-                layer.glyphs.clear();
-                layer.glyphs.extend(text.chars());
-                font.populate_font_cache(&layer.glyphs, (size as f32 * window::dpi_scale()).ceil() as u16);
-            } else {
-                self.width(text, size);
-            }
+            if let Some(font) = &self.font { font.prepare(text, size); }
         }
         self.measured_label(text, x, y, size, color);
     }
@@ -304,9 +299,7 @@ impl Ui {
             layer.runs.push((start..start+text.len(), p, size, color));
             return;
         }
-        draw_text_ex(text, p.x, p.y, TextParams {
-            font: self.font.as_ref(), font_size: size, color, ..Default::default()
-        });
+        paint(self.font.as_ref(), text, p, size, color);
     }
 
     pub fn name_label(&self, text: &str, center: f32, y: f32, color: Color, highlight: bool) {

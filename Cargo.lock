@@ -93,9 +93,11 @@ version = "0.1.0"
 dependencies = [
  "cg-core",
  "chrono",
+ "fontdue",
  "hound",
  "log",
  "macroquad",
+ "quad-snd",
  "serde",
  "toml",
 ]
@@ -354,6 +356,8 @@ dependencies = [
 [[package]]
 name = "macroquad"
 version = "0.4.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1cbd54d99d4d3ac59deed7ee4927bbbf4eb33a55635530af3be9395a55746090"
 dependencies = [
  "fontdue",
  "glam",
@@ -496,6 +500,8 @@ checksum = "5a651516ddc9168ebd67b24afd085a718be02f8858fe406591b013d101ce2f40"
 [[package]]
 name = "quad-snd"
 version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cba0c4943fc67147fbe9d1eb731fb9e678bfc9d926507eebbbfe0103e154e5b0"
 dependencies = [
  "audir-sles",
  "audrey",

@@ -2,7 +2,7 @@ pub mod sprite;
 pub mod texture;
 
 use macroquad::prelude::*;
-use macroquad::text::FontAtlasStats;
+use crate::ui::font::{FontAtlasStats, SIDE as FONT_SIDE};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
@@ -59,13 +59,13 @@ impl PerfLog {
         for (i, stats) in scenes.font_stats().into_iter().enumerate() {
             let name = ["main", "title"][i];
             let Some(font) = stats else {
-                let _ = write!(line, " | font_{name}=shared_main");
+                let fallback = if i == 0 { "default" } else { "shared_main" };
+                let _ = write!(line, " | font_{name}={fallback}");
                 continue;
             };
             let prev = std::mem::replace(&mut self.fonts[i], font);
-            let bytes = u64::from(font.width) * u64::from(font.height) * 4;
-            let _ = write!(line, " | font_{name}={}x{} rgba_bytes={bytes} glyphs={} growths={} growths_total={} uploads={} upload_bytes={} uploads_total={} upload_bytes_total={}",
-                font.width, font.height, font.glyphs, font.growths - prev.growths, font.growths,
+            let _ = write!(line, " | font_{name}={FONT_SIDE}x{FONT_SIDE} pages={} rgba_bytes={} glyphs={} growths={} growths_total={} uploads={} upload_bytes={} uploads_total={} upload_bytes_total={}",
+                font.pages, font.pages * FONT_SIDE * FONT_SIDE * 4, font.glyphs, font.growths - prev.growths, font.growths,
                 font.uploads - prev.uploads, font.upload_bytes - prev.upload_bytes, font.uploads, font.upload_bytes);
             let partial = font.partial_uploads - prev.partial_uploads;
             let partial_bytes = font.partial_bytes - prev.partial_bytes;
@@ -74,7 +74,7 @@ impl PerfLog {
             let _ = write!(line, " full_uploads={full} full_bytes={full_bytes} partial_uploads={partial} partial_bytes={partial_bytes} partial_uploads_total={} partial_bytes_total={}",
                 font.partial_uploads, font.partial_bytes);
         }
-        let (count, bytes) = macroquad::texture::texture_upload_totals();
+        let (count, bytes) = texture::upload_totals();
         let _ = write!(line, " | Texture2D uploads={} upload_bytes={} uploads_total={count} upload_bytes_total={bytes}",
             count - self.textures.0, bytes - self.textures.1);
         self.textures = (count, bytes);
@@ -202,8 +202,8 @@ impl Renderer {
                     self.stats.push_str(&format!("   RAM {:.1} MiB", bytes as f64 / 1_048_576.0));
                 }
                 self.stats.push_str(&format!("   {:.0} x {:.0}", screen_width(), screen_height()));
-                let header = measure_text(&self.stats, None, 20, 1.0).width;
-                self.panel_width = self.memory.iter().map(|line| measure_text(line, None, 18, 1.0).width)
+                let header = crate::ui::text_width(&self.stats, 20);
+                self.panel_width = self.memory.iter().map(|line| crate::ui::text_width(line, 18))
                     .fold(header, f32::max) + 24.0;
             }
             self.sample_time = 0.0;

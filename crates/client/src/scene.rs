@@ -46,7 +46,7 @@ pub struct SceneManager {
 }
 
 impl SceneManager {
-    pub(crate) fn font_stats(&self) -> [Option<macroquad::text::FontAtlasStats>; 2] {
+    pub(crate) fn font_stats(&self) -> [Option<crate::ui::font::FontAtlasStats>; 2] {
         self.ui.font_stats()
     }
 
@@ -327,6 +327,6 @@ impl Scene {
 }
 
 fn centered_text(text: &str, y: f32, size: u16, color: Color) {
-    let width = measure_text(text, None, size, 1.0).width;
+    let width = crate::ui::text_width(text, size);
     crate::ui::aligned_text(text, (screen_width() - width) * 0.5, y, size as f32, color);
 }

@@ -187,6 +187,7 @@ impl Online {
         let level = Level {
             map, walker: Some(Walker::new(pos)), camera, follow: true, hover: pos,
             visible: Vec::new(), textures: Textures::default(), loading: Some(MapLoad::default()),
+            streaming: None,
         };
         let world = Self {
             level, cache, minimap, group, sequence, player, actor: actor(resources, image),
@@ -279,6 +280,7 @@ impl Online {
                 let [palette, _duration] = numbers(rest)?;
                 if resources.select_world_palette(palette) {
                     self.level.textures = Textures::default();
+                    self.level.streaming = None;
                     if self.level.loading.is_some() { self.level.loading = Some(MapLoad::default()); }
                 }
             }

@@ -4,7 +4,7 @@ use cg_core::movement::Walker;
 use cg_core::resources::{Resources, animation::{Animation, Playback}, map::{Map, Picture}};
 use macroquad::prelude::*;
 
-use super::assets::{Effects, MapLoad, Textures};
+use super::assets::{Effects, Key, MapLoad, Textures};
 use super::centered_text;
 use crate::input::FrameInput;
 use crate::render::sprite::{Layer, Sprite, draw_sprites};
@@ -123,6 +123,7 @@ struct Level {
     visible: Vec<(Tile, Picture, Layer)>,
     textures: Textures,
     loading: Option<MapLoad>,
+    streaming: Option<(MapLoad, Vec<Key>)>,
 }
 
 fn viewport() -> ScreenPoint {
@@ -159,6 +160,7 @@ impl Level {
         Self {
             map, walker: spawn.map(Walker::new), camera,
             follow: true, hover: center, visible: Vec::new(), textures: Textures::default(), loading: None,
+            streaming: None,
         }
     }
 
@@ -168,8 +170,10 @@ impl Level {
         let view = viewport();
         let center = self.camera.unproject(view, self.aligned_view());
         let zoom = self.camera.zoom();
-        let span_x = view.x / zoom + self.map.margin.0;
-        let span_y = view.y / zoom + self.map.margin.1;
+        let mut missing = Vec::new();
+        let half = vec2(view.x, view.y) / zoom;
+        let span_x = half.x + self.map.margin.0;
+        let span_y = half.y + self.map.margin.1;
         let radius = (span_x / TILE_WIDTH + span_y / TILE_HEIGHT).ceil() as i32 + 1;
         let mid = center.tile();
         for y in mid.y.saturating_sub(radius).max(0)..=mid.y.saturating_add(radius).min(self.map.height - 1) {
@@ -185,18 +189,34 @@ impl Level {
                     let Some(&pic) = self.map.pictures.get(&(id, object)) else { continue };
                     let left = pos.x + pic.offset.0 as f32 - center.x;
                     let top = pos.y + pic.offset.1 as f32 - center.y;
-                    if left > view.x / zoom || left + (pic.size.0 as f32) < -view.x / zoom
-                        || top > view.y / zoom || top + (pic.size.1 as f32) < -view.y / zoom {
-                        continue;
+                    let outside = (left - half.x).max(-half.x - left - pic.size.0 as f32)
+                        .max(top - half.y).max(-half.y - top - pic.size.1 as f32);
+                    if outside > 64.0 { continue; }
+                    // Cropped tiles can reference a much larger source image.
+                    let stream = self.loading.is_none() && (pic.crop.is_some() || MapLoad::large(pic.size));
+                    if stream && !self.textures.icon_cached(pic.key) && self.streaming.is_none() {
+                        missing.push(pic.key);
                     }
+                    if outside > 0.0 { continue; }
                     let layer = if !object || pic.ground { Layer::Ground }
                         else if pic.footprint == (1,1) { Layer::Object }
                         else { Layer::Scenery(pic.footprint.0,pic.footprint.1) };
                     if object && matches!(self.map.id, 1000 | 30149) && online::STONE_PLAQUES.iter().any(|p| p.0 == id) {
                         self.textures.prepare_entity(pic.key, 0, resources);
-                    } else if self.loading.is_none() { self.textures.prepare(pic.key, resources); }
+                    } else if self.loading.is_none() && !stream { self.textures.prepare(pic.key, resources); }
                     self.visible.push((tile, pic, layer));
                 }
+            }
+        }
+        if !missing.is_empty() {
+            self.streaming = Some((MapLoad::default(), missing));
+        }
+        if let Some((load, keys)) = &mut self.streaming {
+            if !load.pending(self.map.id, resources, &mut self.textures, keys.iter().copied()) {
+                for &key in keys.iter() {
+                    if !self.textures.icon_cached(key) { self.textures.prepare(key, resources); }
+                }
+                self.streaming = None;
             }
         }
         if let Some(load) = &mut self.loading {

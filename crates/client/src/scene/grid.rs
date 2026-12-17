@@ -128,7 +128,7 @@ impl Grid {
                 }
                 if x == 0 || y == 0 || tile == hover || self.selected == Some(tile) {
                     let label = format!("{x},{y}");
-                    let width = measure_text(&label, None, size, 1.0).width;
+                    let width = crate::ui::text_width(&label, size);
                     let ink = if tile == hover || self.selected == Some(tile) { BLACK } else { WHITE };
                     crate::ui::aligned_text(&label, c.x - width * 0.5, c.y + size as f32 * 0.3, size as f32, ink);
                 }

@@ -56,6 +56,7 @@ impl Preview {
             }
         }
         let atlas = Texture2D::from_image(&image);
+        crate::render::texture::record_upload(image.bytes.len());
         atlas.set_filter(FilterMode::Nearest);
         Self { atlas, translucent: false }
     }

@@ -4,8 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use macroquad::audio::{PlaySoundParams, Sound, play_sound, set_sound_volume, stop_sound};
-use loader::{Load, Loader};
+use loader::{Load, Loader, PlaySoundParams, Sound, play_sound, set_sound_volume, stop_sound};
 
 use crate::config::AudioConfig;
 
@@ -21,8 +20,7 @@ pub struct Audio {
     pub effects: Vec<PathBuf>,
     ids: HashMap<u16, usize>,
     track: Option<(usize, Sound)>,
-    music_loader: Loader,
-    effect_loader: Loader,
+    loader: Loader,
     pending: Option<(Channel, usize, bool, Load)>,
     loading_effects: Vec<(u16, Load, usize)>,
     preview: Option<Sound>,
@@ -75,7 +73,7 @@ impl Audio {
         log::info!("Audio: {} music files, {} effects, {} BGM IDs", music.len(), effects.len(), ids.len());
         Self {
             config, music, effects, ids, track: None, pending: None,
-            music_loader: Loader::new("cg-music"), effect_loader: Loader::new("cg-effects"),
+            loader: Loader::new("cg-audio"),
             loading_effects: Vec::new(),
             preview: None, cache: HashMap::new(), status: String::new(),
             music_bytes: 0, preview_bytes: 0, effect_bytes: 0,
@@ -129,7 +127,7 @@ impl Audio {
 
     fn queue(&mut self, channel: Channel, index: usize, repeat: bool) {
         let Some(path) = self.files(channel).get(index) else { return };
-        let load = self.music_loader.request(path);
+        let load = self.loader.request(path);
         self.pending = Some((channel, index, repeat, load));
         self.status = "Loading".into();
     }
@@ -261,7 +259,7 @@ impl Audio {
         } else if let Some((_, _, plays)) = self.loading_effects.iter_mut().find(|entry| entry.0 == id) {
             *plays += 1;
         } else {
-            self.loading_effects.push((id, self.effect_loader.request(path), 1));
+            self.loading_effects.push((id, self.loader.request(path), 1));
         }
     }
 }

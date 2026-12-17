@@ -147,6 +147,7 @@ impl MiniMap {
         step.next("minimap_upload");
         if let Some(texture) = &self.texture {
             texture.update_from_bytes(W as u32,H as u32,pixels);
+            crate::render::texture::record_upload(pixels.len());
         } else {
             self.texture = Some(upload_rgba((W as u32,H as u32),pixels));
         }
