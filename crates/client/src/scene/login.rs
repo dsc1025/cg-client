@@ -330,7 +330,7 @@ impl Login {
                 self.wait(State::Loading, "正在加载地图");
             }
             "PudO" => self.player = integer(code),
-            "aPc" | "UU" | "jv" | "kg" | "Ov" | "Sc" => self.desktop.status.receive(op, rest),
+            "aPc" | "UU" | "jv" | "kg" | "Ov" | "Sc" => self.desktop.status.receive(op, rest, connection),
             "IsSy" | "AU" | "OBee" => {
                 if self.desktop.pets.receive(op,rest).is_none() { log::warn!("Invalid pet packet {op}"); }
             }

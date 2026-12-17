@@ -67,7 +67,8 @@ pub struct Status {
     pub(super) frame: WindowFrame,
     player: Player,
     pub open: bool,
-    confirm: Option<usize>,
+    allocation: std::collections::VecDeque<usize>,
+    held_point: Option<(usize,bool,f64)>,
     pending: Option<f64>,
     front: Option<bool>,
     row_pending: Option<f64>,
@@ -87,7 +88,13 @@ fn panel() -> Rect {
 }
 
 fn plus(p: Rect, i: usize) -> Rect {
-    Rect::new(p.x+p.w/3.0-48.0, p.y+CONTENT_TOP+116.0+i as f32*27.0, 30.0, 25.0)
+    Rect::new(p.x+p.w/3.0-16.0, p.y+CONTENT_TOP+116.0+i as f32*27.0, 26.0, 25.0)
+}
+
+fn minus(p: Rect, i: usize) -> Rect {
+    let mut r = plus(p,i);
+    r.x -= 30.0;
+    r
 }
 
 fn accept(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-162.0, p.y+p.h-PADDING-36.0, 76.0, 36.0) }
@@ -96,14 +103,32 @@ fn title_button(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-80.0,p.y+CONTENT_TO
 fn position(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-214.0,p.y+CONTENT_TOP-5.0,128.0,26.0) }
 
 impl Status {
-    pub(super) fn editing(&self) -> bool { self.confirm.is_some() || self.titles.editing() }
+    pub(super) fn editing(&self) -> bool { !self.allocation.is_empty() || self.titles.editing() }
     pub fn mp(&self) -> Option<i32> { self.player.basic[2] }
     pub(super) fn map_titles(&self) -> (&str,&str) {
         (self.titles.active(&self.player).unwrap_or(""), &self.player.title)
     }
     pub(super) fn gold(&self) -> Option<i32> { self.player.basic[26] }
 
-    pub fn receive(&mut self, op: &str, text: &str) {
+    fn stop_allocation(&mut self, notice: &str) {
+        self.held_point = None;
+        self.pending = None;
+        self.allocation.clear();
+        self.notice = notice.into();
+    }
+
+    fn submit_next(&mut self, connection: &Connection) {
+        let Some(index) = self.allocation.front() else {
+            self.stop_allocation("加点成功");
+            return;
+        };
+        match connection.send(format!("IHw {index}")) {
+            Ok(()) => self.pending = Some(get_time()),
+            Err(e) => self.stop_allocation(&e),
+        }
+    }
+
+    pub fn receive(&mut self, op: &str, text: &str, connection: &Connection) {
         if op == "Ov" {
             if let Some(row @ (0 | 1)) = integer(text.trim()) {
                 self.front = Some(row == 1);
@@ -121,13 +146,23 @@ impl Status {
             return;
         }
         if op == "kg" {
-            self.confirm = None;
-            if self.pending.take().is_some() {
-                self.notice = if next.points < self.player.points { "加点成功" } else { "点数未减少" }.into();
+            if let Some(time) = self.pending {
+                if get_time()-time > 10.0 {
+                    self.stop_allocation("加点超时，已停止后续分配，请核对点数");
+                } else if self.player.points.checked_sub(1) == Some(next.points) {
+                    self.allocation.pop_front();
+                    self.submit_next(connection);
+                } else {
+                    self.stop_allocation("加点中断，已生效的点数保留，请核对属性");
+                }
+            } else if !self.allocation.is_empty() && next.points != self.player.points {
+                self.stop_allocation("剩余点数已变化，请重新分配");
             }
         }
         if op == "aPc" {
-            if next.basic[4..9] != self.player.basic[4..9] { self.confirm = None; }
+            if self.pending.is_none() && !self.allocation.is_empty() && next.basic[4..9] != self.player.basic[4..9] {
+                self.stop_allocation("属性已变化，请重新分配");
+            }
             if let (Some(old),Some(level)) = (self.player.basic[14],next.basic[14]) {
                 if level > old { self.notice = format!("角色升至 Lv.{level}"); }
             }
@@ -138,20 +173,40 @@ impl Status {
     }
 
     pub fn hide(&mut self) {
+        self.held_point = None;
         self.open = false;
-        self.confirm = None;
+        if self.pending.is_none() { self.allocation.clear(); }
         self.titles.close();
     }
 
     pub(super) fn bounds(&self) -> Rect { self.frame.place(panel()) }
 
+    fn point_input(&mut self, input: &FrameInput, p: Rect) -> Option<(usize,bool)> {
+        let now = get_time();
+        let (i,add,delay) = if input.left.pressed {
+            let i = (0..5).find(|&i| clicked(input,plus(p,i)) || clicked(input,minus(p,i)))?;
+            (i,clicked(input,plus(p,i)),0.4)
+        } else {
+            let (i,add,next) = self.held_point?;
+            let button = if add { plus(p,i) } else { minus(p,i) };
+            if !button.contains(input.position.into()) {
+                self.held_point = None;
+                return None;
+            }
+            if now < next { return None; }
+            (i,add,0.08)
+        };
+        self.held_point = Some((i,add,now+delay));
+        Some((i,add))
+    }
+
     pub fn update(&mut self, input: &FrameInput, connection: &Connection) -> bool {
         let p = self.frame.place(panel());
         let key = |k| input.keys_pressed.contains(&k);
+        if !input.left.down || input.left.pressed || key(KeyCode::Escape) { self.held_point = None; }
         if self.frame.drag(input,p,1.0) { return true; }
         if self.pending.is_some_and(|t| get_time()-t > 10.0) {
-            self.pending = None;
-            self.notice = "加点回包超时，请核对点数".into();
+            self.stop_allocation("加点超时，已停止后续分配，请核对点数");
         }
         if self.row_pending.is_some_and(|t| get_time()-t > 10.0) {
             self.row_pending = None;
@@ -161,18 +216,26 @@ impl Status {
             self.titles.update(p,input,connection,&self.player);
             return key(KeyCode::Escape) || p.contains(input.position.into());
         }
+        if self.pending.is_some() { return true; }
         if clicked(input, WindowFrame::close(p,1.0)) || key(KeyCode::Escape) {
-            if self.confirm.is_some() && key(KeyCode::Escape) { self.confirm = None; }
+            if !self.allocation.is_empty() && key(KeyCode::Escape) { self.allocation.clear(); }
             else { self.hide(); }
-        } else if let Some(index) = self.confirm {
-            if clicked(input, cancel(p)) { self.confirm = None; }
-            else if clicked(input, accept(p)) {
-                self.confirm = None;
-                match connection.send(format!("IHw {index}")) {
-                    Ok(()) => self.pending = Some(get_time()),
-                    Err(e) => self.notice = e,
+        } else if let Some((i,add)) = self.point_input(input,p) {
+            if add && self.player.points > self.allocation.len() as i32 {
+                self.allocation.push_back(i);
+                self.notice.clear();
+                if self.player.points == self.allocation.len() as i32 { self.held_point = None; }
+            } else if !add {
+                if let Some(pos) = self.allocation.iter().rposition(|&v| v == i) {
+                    self.allocation.remove(pos);
                 }
+                if !self.allocation.contains(&i) { self.held_point = None; }
+            } else {
+                self.held_point = None;
             }
+        } else if !self.allocation.is_empty() {
+            if clicked(input,cancel(p)) { self.allocation.clear(); }
+            else if clicked(input,accept(p)) { self.submit_next(connection); }
         } else if clicked(input,title_button(p)) {
             self.titles.show(self.player.basic[27]);
         } else if clicked(input,position(p)) && self.row_pending.is_none() && self.front.is_some() {
@@ -180,8 +243,6 @@ impl Status {
                 Ok(()) => self.row_pending = Some(get_time()),
                 Err(e) => self.notice = e,
             }
-        } else if self.player.points > 0 && self.pending.is_none() {
-            self.confirm = (0..5).find(|&i| clicked(input, plus(p, i)));
         }
         !self.open || key(KeyCode::Escape) || p.contains(input.position.into())
     }
@@ -241,12 +302,17 @@ impl Status {
         for (i, name) in ["基础能力","战斗能力","修正与抗性"].iter().enumerate() {
             ui.label(name,p.x+PADDING+i as f32*col,p.y+CONTENT_TOP+106.0,19,SKYBLUE);
         }
+        let remaining = data.points - self.allocation.len() as i32;
         for i in 0..5 {
-            row(0,i,BASE[i],b[4+i]);
+            let added = self.allocation.iter().filter(|&&v| v == i).count() as i32;
+            let preview = added > 0 && self.pending.is_none();
+            let y = p.y+CONTENT_TOP+135.0+i as f32*27.0;
+            ui.label(BASE[i],p.x+PADDING,y,18,LIGHTGRAY);
+            let amount = if preview { b[4+i].map(|v| v.saturating_add(added)) } else { b[4+i] };
+            ui.label(&value(amount),p.x+PADDING+54.0,y,18,if preview { GOLD } else { WHITE });
             row(1,i,COMBAT[i],b[15+i]);
-            if data.points > 0 && self.pending.is_none() && self.confirm.is_none() {
-                ui.button(plus(p,i),"+",false);
-            }
+            if preview { ui.button_sized(minus(p,i),"-",false,18); }
+            if remaining > 0 && self.pending.is_none() { ui.button_sized(plus(p,i),"+",false,18); }
         }
         for (i,label) in ["耐力","灵巧","智力"].iter().enumerate() { row(0,5+i,label,b[9+i]); }
         row(1,5,"魅力",b[20]);
@@ -255,17 +321,16 @@ impl Status {
         for (i,label) in RESIST.iter().enumerate() { row(2,i,label,d[i]); }
         let elements = format!("地 {}    水 {}    火 {}    风 {}",value(b[22]),value(b[23]),value(b[24]),value(b[25]));
         ui.label(&elements,p.x+PADDING,p.y+CONTENT_TOP+351.0,18,SKYBLUE);
-        if let Some(i) = self.confirm {
-            ui.label(&format!("{} +1？  剩余点数 {} → {}",BASE[i],data.points,data.points-1),
+        if self.pending.is_some() {
+            ui.label(&format!("正在加点，尚有 {} 点待确认",self.allocation.len()),
+                p.x+PADDING,p.y+CONTENT_TOP+385.0,18,GOLD);
+        } else if !self.allocation.is_empty() {
+            ui.label(&format!("已分配 {} 点    剩余 {} 点",self.allocation.len(),remaining),
                 p.x+PADDING,p.y+CONTENT_TOP+385.0,18,GOLD);
             ui.button(accept(p),"确认",true);
             ui.button(cancel(p),"取消",false);
         } else {
-            let notice = match self.pending {
-                Some(_) => "等待服务器确认",
-                None => &self.notice,
-            };
-            ui.label(&format!("剩余点数  {}    {notice}",data.points),p.x+PADDING,p.y+CONTENT_TOP+385.0,18,GOLD);
+            ui.label(&format!("剩余点数  {}    {}",data.points,self.notice),p.x+PADDING,p.y+CONTENT_TOP+385.0,18,GOLD);
         }
     }
 }
