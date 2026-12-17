@@ -98,6 +98,9 @@ fn position(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-214.0,p.y+CONTENT_TOP-5
 impl Status {
     pub(super) fn editing(&self) -> bool { self.confirm.is_some() || self.titles.editing() }
     pub fn mp(&self) -> Option<i32> { self.player.basic[2] }
+    pub(super) fn map_titles(&self) -> (&str,&str) {
+        (self.titles.active(&self.player).unwrap_or(""), &self.player.title)
+    }
     pub(super) fn gold(&self) -> Option<i32> { self.player.basic[26] }
 
     pub fn receive(&mut self, op: &str, text: &str) {

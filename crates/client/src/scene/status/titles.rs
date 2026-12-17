@@ -29,11 +29,11 @@ pub(super) struct Titles {
 }
 
 fn edit_box(p: Rect) -> Rect {
-    Rect::new(p.x+PADDING,p.y+CONTENT_TOP+27.0,p.w-2.0*PADDING-100.0,34.0)
+    Rect::new(p.x+PADDING,p.y+CONTENT_TOP+24.0,p.w-2.0*PADDING-100.0,42.0)
 }
 
 fn modify(p: Rect) -> Rect {
-    Rect::new(p.x+p.w-PADDING-92.0,edit_box(p).y,92.0,34.0)
+    Rect::new(p.x+p.w-PADDING-92.0,edit_box(p).y+4.0,92.0,34.0)
 }
 
 fn row(p: Rect, i: usize) -> Rect {
@@ -86,10 +86,12 @@ impl Titles {
         self.notice = if success { "称号已更新" } else { "称号未变更" }.into();
     }
 
+    pub fn active(&self, player: &Player) -> Option<&str> {
+        self.list.iter().find(|t| Some(t.slot) == player.basic[27]).map(|t| t.name.as_str())
+    }
+
     pub fn current(&self, player: &Player) -> String {
-        let name = self.list.iter().find(|t| Some(t.slot) == player.basic[27])
-            .map_or("无",|t| t.name.as_str());
-        format!("特殊称号  {name}")
+        format!("特殊称号  {}",self.active(player).unwrap_or("无"))
     }
 
     pub fn show(&mut self, active: Option<i32>) {

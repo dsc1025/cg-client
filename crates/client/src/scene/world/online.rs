@@ -14,6 +14,7 @@ struct Entity {
     kind: Kind,
     image: u32,
     name: String,
+    titles: (String,String),
     level: u16,
     actor: Option<Actor>,
     picture: Option<Picture>,
@@ -22,6 +23,23 @@ struct Entity {
     speed: u16,
     start_delay: f32,
     walk_hold: f32,
+}
+
+fn player_titles(fields: &[&str]) -> (String,String) {
+    let decode = |s: &str| s.replace("\\c",",").replace("\\n"," ").replace("\\y","\\");
+    let own = fields.get(9).copied().unwrap_or("").split("\\z").next().unwrap_or("");
+    (decode(fields.get(13).copied().unwrap_or("")).replace("\\z","|"),decode(own))
+}
+
+fn draw_titles(ui: &Ui, (special,own): (&str,&str), x: f32, y: f32) {
+    if y < 39.0 { return; }
+    let text;
+    let label = if special.is_empty() { own } else if own.is_empty() || own == special { special }
+        else {
+            text = format!("{special} · {own}");
+            &text
+        };
+    ui.name_label(label,x,y-21.0,GOLD,false);
 }
 
 impl Entity {
@@ -307,9 +325,11 @@ impl Online {
                     _ => Kind::Player,
                 };
                 let level = if fields.len() >= 9 { fields[6].parse().unwrap_or(0) } else { 0 };
+                let titles = if kind == Kind::Player { player_titles(&fields) } else { Default::default() };
                 if let Some(entity) = self.entities.get_mut(&id) {
                     if entity.kind == kind && entity.actor.as_ref().is_some_and(|a| a.animation.id == image) {
                         entity.name = name;
+                        entity.titles = titles;
                         entity.level = level;
                         entity.facing = dir % 8;
                         if entity.walker.destination().unwrap_or(entity.walker.tile) != tile {
@@ -329,7 +349,7 @@ impl Online {
                 if image != 0 && animation.is_none() && picture.is_none() {
                     log::warn!("Missing world graphic: object={id} image={image} fields={}", fields.len());
                 }
-                self.entities.insert(id, Entity { kind, image, name, level, walker, actor: animation, picture,
+                self.entities.insert(id, Entity { kind, image, name, titles, level, walker, actor: animation, picture,
                     facing: dir % 8, speed: 100, start_delay: 0.0, walk_hold: 0.0 });
             },
             "uSB" => for id in rest.split(',').filter_map(integer) {
@@ -690,7 +710,8 @@ impl Online {
         }
     }
 
-    pub fn draw(&self, ui: &Ui, resources: &Resources, messages: &Messages, player_name: &str, show_names: bool) {
+    pub fn draw(&self, ui: &Ui, resources: &Resources, messages: &Messages, player_name: &str,
+                titles: (&str,&str), show_names: bool) {
         clear_background(Color::from_rgba(20, 26, 36, 255));
         self.level.draw(self.actor.as_ref(), false, resources, Some(self));
         let view = self.level.aligned_view();
@@ -704,6 +725,7 @@ impl Online {
             let y = above(p, height);
             if y <= screen_height()-42.0 {
                 ui.name_label(player_name, p.x, y, SKYBLUE, false);
+                draw_titles(ui,titles,p.x,y);
             }
         }
         let mut labels = Vec::new();
@@ -744,6 +766,9 @@ impl Online {
             let color = if selected { GOLD } else if hover { SKYBLUE } else { WHITE };
             if matches!(entity.kind, Kind::Player | Kind::Pet | Kind::Npc) {
                 ui.name_label(label, x, y, color, selected || hover);
+                if show_names && entity.kind == Kind::Player {
+                    draw_titles(ui,(&entity.titles.0,&entity.titles.1),x,y);
+                }
             } else {
                 let width = ui.width(label, 16);
                 if selected || hover {

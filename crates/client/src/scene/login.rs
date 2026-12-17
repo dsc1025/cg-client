@@ -671,7 +671,7 @@ impl Login {
             let themed = self.desktop.themed(ui);
             let ui = &themed;
             let name = self.roles.get(self.selected).map_or("", |role| role.name.as_str());
-            world.draw(ui, resources, &self.messages, name, self.desktop.show_names());
+            world.draw(ui, resources, &self.messages, name, self.desktop.status.map_titles(), self.desktop.show_names());
             if !self.messages.modal() && self.state == State::Playing {
                 self.desktop.draw(ui,audio);
             }
