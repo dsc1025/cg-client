@@ -121,7 +121,7 @@ impl Desktop {
     }
 
     pub fn modal(&self) -> bool { self.settings || !self.order.is_empty() }
-    pub fn editing(&self) -> bool { self.settings || self.bag.editing_gold() || self.status.editing() || self.pets.editing() }
+    pub fn editing(&self) -> bool { self.settings || self.bag.editing_quantity() || self.status.editing() || self.pets.editing() }
 
     fn toggle(&mut self, id: Panel) {
         if self.order.last() == Some(&id) {
@@ -219,14 +219,14 @@ impl Desktop {
             if !self.status.open { self.close(Panel::Status); }
             return true;
         }
-        if self.bag.editing_gold() {
+        if self.bag.editing_quantity() {
             self.bag.update(input,connection,tile,self.status.gold());
             if !self.bag.open { self.close(Panel::Bag); }
             return true;
         }
         let top = self.order.last().copied();
         let moving = top.is_some_and(|id| self.window(id).grab.is_some());
-        let captured = self.bag.dragging() || moving;
+        let captured = self.bag.dragging() || self.skills.dragging() || self.pets.dragging() || moving;
         let hit = self.hit(input.position);
         if !captured {
             if key(KeyCode::Enter) && !input.left.pressed && !input.right.pressed { return false; }
@@ -332,7 +332,7 @@ impl Desktop {
             if !self.note.is_empty() {
                 ui.label(&self.note,p.x+20.0,p.y+p.h-20.0,17,GOLD);
             }
-        } else if !self.bag.editing_gold() && !self.bag.dragging() && !is_mouse_button_down(MouseButton::Left) {
+        } else if !self.bag.editing_quantity() && !self.bag.dragging() && !is_mouse_button_down(MouseButton::Left) {
             match hit {
                 Some(Panel::Bag) => self.bag.tooltip(&ui),
                 Some(Panel::Gear) => self.bag.gear_tooltip(&ui,&self.bag.gear.layout(),false),

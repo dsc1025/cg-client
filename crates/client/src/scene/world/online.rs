@@ -607,9 +607,9 @@ impl Online {
         (self.ready() && walker.next_tile().is_none() && self.sent.is_none()).then_some(walker.tile)
     }
 
-    pub fn open_dialog(&mut self, rest: &str, messages: &mut Messages) {
+    pub fn open_dialog(&mut self, rest: &str, messages: &mut Messages, gold: Option<i32>, has_pet: bool) {
         self.pending_npc = None;
-        messages.open(rest, |id| self.entities.get(&id).map_or("对话", Entity::label).to_owned());
+        messages.open(rest, |id| self.entities.get(&id).map_or("对话", Entity::label).to_owned(), gold, has_pet);
         self.message.clear();
         self.hovered = None;
         if let Some(walker) = &mut self.level.walker { walker.stop(); }

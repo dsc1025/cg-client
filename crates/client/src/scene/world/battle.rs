@@ -181,8 +181,9 @@ impl Battle {
 
     fn choices(&self, skills: &Skills, pets: &Pets) -> Vec<(String,String,u32)> {
         if !self.pet_turn() { return skills.battle_choices(self.masks[0]); }
-        pets.battle_skills().iter().filter_map(|(i,name,cost,flags)| {
-            (self.masks[1] & (1 << *i) != 0).then(|| (format!("{name}  MP {cost}"),format!("W|{i:X}"),*flags))
+        pets.battle_skills().iter().filter_map(|skill| {
+            (self.masks[1] & (1 << skill.slot) != 0).then(||
+                (format!("{}  MP {}",skill.name,skill.cost),format!("W|{:X}",skill.slot),skill.flags))
         }).collect()
     }
 

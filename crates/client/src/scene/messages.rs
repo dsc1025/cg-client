@@ -1,4 +1,6 @@
 use std::collections::VecDeque;
+mod techshop;
+use techshop::{Shop, Selection};
 use macroquad::{miniquad::window, prelude::*};
 use cg_core::coords::Tile;
 use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
@@ -29,6 +31,7 @@ fn lines(text: &str, width: usize) -> Vec<String> {
 }
 
 struct Dialog {
+    shop: Option<Shop>,
     frame: WindowFrame,
     title: String,
     body: String,
@@ -43,7 +46,8 @@ struct Dialog {
 }
 
 impl Dialog {
-    fn parse(rest: &str, name: impl FnOnce(i32) -> String) -> Option<Self> {
+    fn parse(rest: &str, name: impl FnOnce(i32) -> String, pending: Option<Selection>,
+             gold: Option<i32>, has_pet: bool) -> Option<Self> {
         let mut fields = rest.splitn(5, ' ');
         let kind = integer(fields.next()?)?;
         let mask = integer(fields.next()?)?;
@@ -54,6 +58,7 @@ impl Dialog {
         let mut buttons = Vec::new();
         let mut options = Vec::new();
         let mut back_option = None;
+        let mut shop = None;
         if matches!(kind, 0 | 2) {
             for (bit, label) in BUTTONS {
                 if mask & bit != 0 { buttons.push((bit, label.to_owned())); }
@@ -111,6 +116,12 @@ impl Dialog {
             }
             if back_option.is_some() { buttons.push((0,"返回".into())); }
             body = prompt;
+        } else if matches!(kind, 24..=26 | 42..=44) {
+            let parsed = Shop::parse(kind, object, &body, pending, gold, has_pet, &mut title)?;
+            body = parsed.prompt.clone();
+            options = parsed.labels();
+            if !parsed.catalog() { buttons.push((2, "返回".into())); }
+            shop = Some(parsed);
         } else if kind == 5 && sequence == 333 {
             let parts: Vec<_> = body.split('|').collect();
             if parts.len() >= 4 {
@@ -124,7 +135,7 @@ impl Dialog {
             if matches!(sequence, 334 | 335) { buttons.push((2, "返回".into())); }
         }
         if buttons.is_empty() { buttons.push((-1, "关闭".into())); }
-        Some(Self { frame: WindowFrame::default(), title, body, sequence, object, buttons, options, back_option, page: 0, scroll: 0, just_opened: true })
+        Some(Self { shop, frame: WindowFrame::default(), title, body, sequence, object, buttons, options, back_option, page: 0, scroll: 0, just_opened: true })
     }
 
     fn panel(&self) -> Rect {
@@ -140,7 +151,8 @@ impl Dialog {
     }
 
     fn capacity(&self) -> usize {
-        if self.back_option == Some(99) && self.panel().h < 340.0 { 4 } else { 8 }
+        if self.shop.is_some() && self.panel().h < 360.0 { 4 }
+        else if self.back_option == Some(99) && self.panel().h < 340.0 { 4 } else { 8 }
     }
 
     fn turn(&self, right: bool) -> Rect {
@@ -218,18 +230,24 @@ impl Dialog {
         for (i, option) in self.options.iter().skip(start).take(capacity).enumerate() {
             let rect = self.choice(i);
             let label = format!("{}. {}",start+i+1,option);
-            if self.sequence == 321 {
+            if self.sequence == 321 || self.shop.is_some() {
                 ui.button_sized(rect,&label.chars().take(((rect.w-8.0)/16.0) as usize).collect::<String>(),false,16);
             } else { ui.button(rect,&label,false); }
         }
         for (i, (bit, label)) in self.buttons.iter().enumerate() {
             ui.button(self.button(i), label, matches!(*bit,1|32));
         }
+        if let Some(shop) = &self.shop {
+            for i in 0..capacity.min(self.options.len().saturating_sub(start)) {
+                if self.choice(i).contains(mouse_position().into()) { shop.tooltip(ui,start+i); }
+            }
+        }
     }
 }
 
 #[derive(Default)]
 pub struct Messages {
+    pending_shop: Option<Selection>,
     dialog: Option<Dialog>,
     history: VecDeque<(String, Color)>,
     edit: ChatEdit,
@@ -247,6 +265,7 @@ impl Messages {
     pub fn modal(&self) -> bool { self.active || self.dialog.is_some() }
 
     pub fn change_map(&mut self) {
+        self.pending_shop = None;
         self.dialog = None;
         self.focus(false);
     }
@@ -258,8 +277,8 @@ impl Messages {
         window::set_ime_enabled(active);
     }
 
-    pub fn open(&mut self, rest: &str, name: impl FnOnce(i32) -> String) {
-        if let Some(dialog) = Dialog::parse(rest, name) {
+    pub fn open(&mut self, rest: &str, name: impl FnOnce(i32) -> String, gold: Option<i32>, has_pet: bool) {
+        if let Some(dialog) = Dialog::parse(rest, name, self.pending_shop.take(), gold, has_pet) {
             self.focus(false);
             self.dialog = Some(dialog);
         }
@@ -298,11 +317,15 @@ impl Messages {
         let key = |k| input.keys_pressed.contains(&k);
         if let Some(dialog) = &mut self.dialog {
             if let Some((button, option)) = dialog.update(input) {
+                if dialog.shop_local(button, option) { return true; }
                 if button >= 0 {
                     let mut line = format!("xD {} {} {} {} {}", number(tile.x), number(tile.y),
                         number(dialog.sequence), number(dialog.object), number(button));
-                    if option != 0 { line.push_str(&format!(" {option}")); }
+                    if let Some(shop) = &dialog.shop {
+                        if button == 0 { line.push_str(&format!(" {}",shop.index(option))); }
+                    } else if option != 0 { line.push_str(&format!(" {option}")); }
                     if let Err(error) = connection.send(line) { self.error = error; return true; }
+                    if let Some(shop) = dialog.shop.take() { self.pending_shop = shop.next(button, option); }
                 }
                 self.dialog = None;
                 self.error.clear();

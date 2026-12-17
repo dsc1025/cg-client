@@ -8,7 +8,7 @@ use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Pane
 
 const FIRST: usize = 8;
 const END: usize = FIRST + 20;
-const BAG_HINTS: [&str;3] = ["左键查看，拖动整组移动或堆叠","右键使用物品或穿戴装备","在装备窗口选择部位可换装或卸下"];
+const BAG_HINTS: [&str;4] = ["左键查看，拖动整组移动或堆叠","Shift + 拖动可指定拆分或合并数量","右键使用物品或穿戴装备","在装备窗口选择部位可换装或卸下"];
 
 struct Item {
     id: i32,
@@ -19,10 +19,16 @@ struct Item {
     detail: String,
     level: i32,
     count: i32,
+    stackable: bool,
     icon: Option<Key>,
 }
 
 impl Item {
+    fn can_merge(&self, other: &Item) -> bool {
+        self.stackable && other.stackable && self.id == other.id
+            && self.flags & 8 != 0 && other.flags & 8 != 0
+    }
+
     fn short_name(&self) -> &str {
         self.name.char_indices().nth(2).map_or(self.name.as_str(),|(end,_)| &self.name[..end])
     }
@@ -54,6 +60,12 @@ enum GoldDrop {
     Confirm(i32),
 }
 
+struct Split {
+    from: usize,
+    to: usize,
+    amount: Edit,
+}
+
 #[derive(Default)]
 pub struct Bag {
     pub(super) frame: WindowFrame,
@@ -68,7 +80,8 @@ pub struct Bag {
     pub open: bool,
     selected: Option<usize>,
     shortcuts: [Option<usize>; 3],
-    drag: Option<(usize, Vec2)>,
+    drag: Option<(usize, Vec2, bool)>,
+    split: Option<Split>,
     targeting: Option<f64>,
     confirm: bool,
     dropping: bool,
@@ -76,7 +89,7 @@ pub struct Bag {
     notice: String,
 }
 
-fn append_field(out: &mut String, mut s: &str) {
+pub(super) fn append_field(out: &mut String, mut s: &str) {
     while let Some((prefix,rest)) = s.split_once('\\') {
         out.push_str(prefix);
         let decoded = match rest.as_bytes().first() {
@@ -103,6 +116,10 @@ struct BagLayout {
 }
 
 impl BagLayout {
+    fn adjust(&self, plus: bool) -> Rect {
+        self.panel.rect(if plus { 566.0 } else { 332.0 },132.0,44.0,42.0)
+    }
+
     fn new(frame: &WindowFrame) -> Self {
         let width = 696.0;
         let height = 362.0;
@@ -132,6 +149,7 @@ impl Bag {
     }
 
     fn reset_selection(&mut self) {
+        self.split = None;
         self.selected = None;
         self.drag = None;
         self.targeting = None;
@@ -175,6 +193,7 @@ impl Bag {
                         append_field(&mut detail,f[3]);
                         detail.push('\n');
                         append_field(&mut detail,f[13]);
+                        let quantity = f[12].parse::<i32>().ok()?;
                         Some(Item {
                             id: f[10].parse().ok()?,
                             kind: f[11].parse().ok()?,
@@ -182,7 +201,8 @@ impl Bag {
                             two_handed: f[5].parse::<i32>().ok()? & 8 != 0,
                             name, detail,
                             level: f[8].parse().ok()?,
-                            count: f[12].parse::<i32>().ok()?.max(1),
+                            count: quantity.max(1),
+                            stackable: quantity > 0,
                             icon,
                         })
                     };
@@ -200,7 +220,10 @@ impl Bag {
                         continue;
                     }
                     self.gear_changed(0,slot);
-                    if self.selected == Some(slot) { self.reset_selection(); }
+                    if self.split.as_ref().is_some_and(|s| slot == s.from || slot == s.to) {
+                        self.reset_selection();
+                        self.notice = "格位已更新，请重新选择数量".into();
+                    } else if self.selected == Some(slot) { self.reset_selection(); }
                     let same = self.slots[slot].as_ref().zip(item.as_ref())
                         .is_some_and(|(a,b)| a.id == b.id && a.name == b.name);
                     if !same {
@@ -222,7 +245,10 @@ impl Bag {
                 self.icons_dirty |= !self.icon_queue.is_empty();
                 self.gear_changed(0,a);
                 self.gear_changed(0,b);
-                if self.selected.is_some_and(|s| s == a || s == b) { self.reset_selection(); }
+                if self.split.as_ref().is_some_and(|s| [a,b].contains(&s.from) || [a,b].contains(&s.to)) {
+                    self.reset_selection();
+                    self.notice = "格位已更新，请重新选择数量".into();
+                } else if self.selected.is_some_and(|s| s == a || s == b) { self.reset_selection(); }
                 for key in &mut self.shortcuts {
                     if *key == Some(a) { *key = (b >= FIRST).then_some(b); }
                     else if *key == Some(b) { *key = (a >= FIRST).then_some(a); }
@@ -335,7 +361,44 @@ impl Bag {
         }
     }
 
-    pub(super) fn editing_gold(&self) -> bool { self.gold_drop.is_some() }
+    pub(super) fn editing_quantity(&self) -> bool { self.gold_drop.is_some() || self.split.is_some() }
+
+    fn update_split(&mut self, input: &FrameInput, layout: &BagLayout, connection: &Connection) {
+        if clicked(input,layout.close) { self.hide(); return; }
+        if input.keys_pressed.contains(&KeyCode::Escape) || clicked(input,layout.discard) {
+            self.reset_selection();
+            return;
+        }
+        let Some(split) = &mut self.split else { return };
+        let (from,to) = (split.from,split.to);
+        let Some(item) = &self.slots[from] else { self.reset_selection(); return };
+        let max = match &self.slots[to] {
+            Some(target) if item.can_merge(target) => item.count,
+            None if item.count > 1 => item.count-1,
+            _ => { self.reset_selection(); return; }
+        };
+        split.amount.update(input,10);
+        if !input.text.is_empty() || input.keys_pressed.contains(&KeyCode::Backspace)
+            || input.keys_pressed.contains(&KeyCode::Delete) { self.notice.clear(); }
+        let value = split.amount.value.parse::<i32>().ok();
+        let plus = clicked(input,layout.adjust(true));
+        if plus || clicked(input,layout.adjust(false)) {
+            let delta = if plus { 1 } else { -1 };
+            let n = value.unwrap_or(0).saturating_add(delta).clamp(1,max);
+            split.amount = Edit::filled(n.to_string());
+            self.notice.clear();
+        } else if clicked(input,layout.action) || input.keys_pressed.contains(&KeyCode::Enter) {
+            let Some(n) = value.filter(|n| (1..=max).contains(n) &&
+                split.amount.value.bytes().all(|c| c.is_ascii_digit())) else {
+                self.notice = format!("请输入 1 至 {max} 的整数");
+                return;
+            };
+            match connection.send(format!("yi {} {} {}",number(from as i32),number(to as i32),number(n))) {
+                Ok(()) => self.reset_selection(),
+                Err(e) => self.notice = e,
+            }
+        }
+    }
 
     fn update_gold(&mut self, input: &FrameInput, layout: &BagLayout, connection: &Connection,
                    tile: Option<Tile>, gold: Option<i32>) {
@@ -383,7 +446,11 @@ impl Bag {
                   tile: Option<Tile>, gold: Option<i32>) -> bool {
         let key = |k| input.keys_pressed.contains(&k);
         let layout = BagLayout::new(&self.frame);
-        if self.editing_gold() {
+        if self.split.is_some() {
+            self.update_split(input,&layout,connection);
+            return true;
+        }
+        if self.gold_drop.is_some() {
             self.update_gold(input,&layout,connection,tile,gold);
             return true;
         }
@@ -403,19 +470,28 @@ impl Bag {
         if !input.left.down && !input.left.released { self.drag = None; }
         let capture = self.drag.is_some() || layout.panel.bounds.contains(input.position.into());
         let hovered = layout.slot_at(input.position);
+        let shift = input.keys_down.contains(&KeyCode::LeftShift) || input.keys_down.contains(&KeyCode::RightShift);
         if let Some(slot) = hovered {
             if input.left.pressed || input.right.pressed {
                 self.reset_selection();
                 if self.slots[slot].is_some() {
                     self.selected = Some(slot);
-                    if input.left.pressed { self.drag = Some((slot, input.position.into())); }
+                    if input.left.pressed { self.drag = Some((slot, input.position.into(),shift)); }
                 }
             }
         }
         if input.left.released {
-            if let Some((a,start)) = self.drag.take() {
+            if let Some((a,start,split)) = self.drag.take() {
                 if let Some(b) = hovered.filter(|&b| a != b) {
-                    self.move_item(connection,a,b);
+                    if split || shift {
+                        let Some(item) = &self.slots[a] else { return true };
+                        match &self.slots[b] {
+                            Some(target) if !item.can_merge(target) =>
+                                self.notice = "只能合并同种已鉴定的可堆叠物品".into(),
+                            None if item.count < 2 => self.notice = "物品数量不足，无法拆分".into(),
+                            _ => self.split = Some(Split { from: a, to: b, amount: Edit::default() }),
+                        }
+                    } else { self.move_item(connection,a,b); }
                     return true;
                 } else if start.distance_squared(input.position.into()) >= 16.0 && !layout.panel.bounds.contains(input.position.into()) {
                     if let Some(i) = Self::quick_hit(input.position) { self.shortcuts[i] = Some(a); }
@@ -486,7 +562,8 @@ impl Bag {
         for (index,&r) in layout.cells.iter().enumerate() {
             let i = FIRST+index;
             let hover = hovered == Some(i);
-            let border = if self.selected == Some(i) { GOLD }
+            let border = if self.split.as_ref().is_some_and(|split| split.to == i) { SKYBLUE }
+                else if self.selected == Some(i) { GOLD }
                 else if hover { SKYBLUE } else { DARKGRAY };
             draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(8,15,24,255));
             draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*s,border);
@@ -495,7 +572,7 @@ impl Bag {
         }
         let balance = gold.map_or_else(|| "—".into(),|n| n.to_string());
         ui.label(&format!("金币  {balance}"),p.x+PADDING*s,layout.gold.y+25.0*s,font(18),GOLD);
-        if !self.editing_gold() { ui.button_sized(layout.gold,"丢弃金币",false,font(17)); }
+        if !self.editing_quantity() { ui.button_sized(layout.gold,"丢弃金币",false,font(17)); }
         let x = layout.details.x;
         let mut bottom = layout.details.y+layout.details.h;
         if !self.notice.is_empty() {
@@ -506,6 +583,28 @@ impl Bag {
         }
         let first_line = layout.details.y + 19.0*s;
         let size = font(18);
+        if let Some(split) = &self.split {
+            let Some(item) = &self.slots[split.from] else { return };
+            let action = if let Some(target) = &self.slots[split.to] {
+                ui.label_fmt(format_args!("合并  {:.13}",item.name),x,first_line,font(20),WHITE);
+                ui.label_fmt(format_args!("目标已有 {} 个，输入 1 至 {}",target.count,item.count),
+                    x,first_line+32.0*s,size,LIGHTGRAY);
+                ui.label("目标空间不足时只合并可容纳的数量。",x,p.y+204.0*s,font(16),LIGHTGRAY);
+                ui.label("任一组已满时，可能交换整组。",x,p.y+231.0*s,font(16),ORANGE);
+                "确认合并"
+            } else {
+                ui.label_fmt(format_args!("拆分  {:.13}",item.name),x,first_line,font(20),WHITE);
+                ui.label_fmt(format_args!("共有 {} 个，输入 1 至 {}",item.count,item.count-1),
+                    x,first_line+32.0*s,size,LIGHTGRAY);
+                "确认拆分"
+            };
+            split.amount.draw(ui,layout.panel.rect(384.0,132.0,174.0,42.0),true,false);
+            ui.button_sized(layout.adjust(false),"-",false,font(22));
+            ui.button_sized(layout.adjust(true),"+",false,font(22));
+            ui.button_sized(layout.action,action,true,font(20));
+            ui.button_sized(layout.discard,"取消",false,font(20));
+            return;
+        }
         if let Some(step) = &self.gold_drop {
             match step {
                 GoldDrop::Input(edit) => {
@@ -548,7 +647,7 @@ impl Bag {
                 ui.label(text,x,first_line+(32.0+i as f32*28.0)*s,font(17),LIGHTGRAY);
             }
         }
-        if let Some((slot, start)) = self.drag {
+        if let Some((slot, start, _)) = self.drag {
             let mouse = Vec2::from(mouse_position());
             if mouse.distance_squared(start) < 16.0 { return; }
             let Some(item) = &self.slots[slot] else { return };

@@ -40,6 +40,7 @@ pub struct Skills {
     pub open: bool,
     list: BTreeMap<i32, Skill>,
     order: Vec<i32>,
+    drag: Option<super::RowDrag<i32>>,
     synced: bool,
     selected: Option<i32>,
     index: usize,
@@ -90,7 +91,10 @@ impl Skills {
         self.notice.clear();
     }
 
+    pub(super) fn dragging(&self) -> bool { self.drag.is_some() }
+
     pub fn hide(&mut self) {
+        self.drag = None;
         self.open = false;
         self.confirm = false;
         self.target = None;
@@ -99,6 +103,7 @@ impl Skills {
     pub fn receive(&mut self, op: &str, text: &str, messages: &mut super::messages::Messages) -> Option<()> {
         match op {
             "cNE" => {
+                self.drag = None;
                 let fields: Vec<_> = text.split_terminator('|').collect();
                 let rows = fields.chunks_exact(11);
                 if !rows.remainder().is_empty() { return None; }
@@ -190,6 +195,7 @@ impl Skills {
         let key = |k| input.keys_pressed.contains(&k);
         if self.frame.drag(input,p,1.0) { return true; }
         if clicked(input,WindowFrame::close(p,1.0)) || key(KeyCode::Escape) {
+            if self.drag.take().is_some() { return true; }
             if key(KeyCode::Escape) && self.confirm { self.confirm = false; }
             else { self.hide(); }
             return true;
@@ -198,7 +204,10 @@ impl Skills {
             self.pending = None;
             self.notice = "未收到工作结果".into();
         }
-        if !p.contains(input.position.into()) { return false; }
+        if !p.contains(input.position.into()) {
+            let _ = super::RowDrag::update(&mut self.drag,input,None);
+            return false;
+        }
         let step = |y| if clicked(input,arrow(p,y,false)) { -1isize }
             else if clicked(input,arrow(p,y,true)) { 1 } else { 0 };
         let page = self.page();
@@ -207,10 +216,23 @@ impl Skills {
         let jump = crate::ui::scroll_to(input,scroll_track(p),last);
         if last > 0 && (turn != 0 || jump.is_some()) {
             let next = jump.unwrap_or_else(|| page.saturating_add_signed(turn).min(last));
+            if next != page {
+                if let Some(drag) = &mut self.drag { drag.moved = true; }
+            }
             self.select(self.order.get(next*PAGE).copied());
-        } else if let Some(i) = crate::ui::list_selection(input,PAGE,|i| row(p,i)) {
-            if let Some(&s) = self.order.get(page*PAGE+i) { self.select(Some(s)); }
         }
+        let hit = self.order.iter().skip(self.page()*PAGE).take(PAGE).enumerate()
+            .find(|(i,_)| row(p,*i).contains(input.position.into())).map(|(_,s)| *s);
+        if let Some((from,to,moved)) = super::RowDrag::update(&mut self.drag,input,hit) {
+            self.select(Some(from));
+            if moved && from != to {
+                if let Err(e) = connection.send(format!("Noeb {} {}",number(from),number(to))) {
+                    self.notice = e;
+                }
+            }
+            return true;
+        }
+        if self.drag.is_some() { return true; }
         let Some(slot) = self.selected else { return true };
         let skill = &self.list[&slot];
         if skill.techs.is_empty() { return true; }
@@ -287,6 +309,7 @@ impl Skills {
             let skill = &self.list[&slot];
             ui.formatted(format_args!("{:.6}  Lv.{}",skill.name,skill.level),
                 |label| ui.button(row(p,i),label,Some(slot)==self.selected));
+            if let Some(drag) = &self.drag { drag.highlight(row(p,i),drag.source == slot); }
         }
         let Some(slot) = self.selected else {
             ui.label("暂无技能，可向技能师学习",x,p.y+88.0,18,LIGHTGRAY);

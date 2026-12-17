@@ -6,13 +6,21 @@ use macroquad::prelude::*;
 use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, clicked}};
 
+pub(super) struct PetSkill {
+    pub slot: usize,
+    pub name: String,
+    description: String,
+    pub cost: i32,
+    pub flags: u32,
+}
+
 #[derive(Default)]
 struct Pet {
     name: String,
     title: String,
     values: [i32; 26],
     details: [Option<i32>; 19],
-    skills: Vec<(usize, String, i32, u32)>,
+    skills: Vec<PetSkill>,
     can_walk: bool,
 }
 
@@ -50,8 +58,20 @@ impl Pet {
     }
 }
 
+#[derive(Clone,Copy,PartialEq)]
+enum PetRow { Pet(usize), Skill(usize) }
+
+struct Swap {
+    remaining: u8,
+    select: usize,
+    started: f64,
+}
+
 #[derive(Default)]
 pub struct Pets {
+    drag: Option<super::RowDrag<PetRow>>,
+    swap: Option<Swap>,
+    skill_move: Option<(usize,f64)>,
     pub(super) frame: WindowFrame,
     slots: [Option<Pet>; 5],
     selected: usize,
@@ -73,6 +93,9 @@ fn panel() -> Rect {
     Rect::new((screen_width()-w)*0.5,(screen_height()-438.0)*0.5,w,438.0)
 }
 fn row(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING,p.y+CONTENT_TOP+i as f32*58.0,190.0,50.0) }
+fn skill_row(p: Rect, i: usize) -> Rect {
+    Rect::new(p.x+PADDING+210.0,p.y+85.0+i as f32*27.0,p.w-210.0-2.0*PADDING,27.0)
+}
 fn state(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING+i as f32*92.0,p.y+p.h-PADDING-38.0,84.0,38.0) }
 fn abandon(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-102.0,state(p,0).y,102.0,38.0) }
 fn details(p: Rect) -> Rect { Rect::new(p.x+p.w-150.0,p.y+5.0,96.0,34.0) }
@@ -81,6 +104,10 @@ fn skills(p: Rect) -> Rect { Rect::new(equipment(p).x-84.0,p.y+5.0,76.0,34.0) }
 fn rename(p: Rect) -> Rect { Rect::new(skills(p).x-84.0,p.y+5.0,76.0,34.0) }
 
 impl Pets {
+    pub(super) fn dragging(&self) -> bool { self.drag.is_some() }
+
+    pub(super) fn has_pet(&self) -> bool { self.slots.iter().any(Option::is_some) }
+
     pub(super) fn editing(&self) -> bool { self.rename.is_some() }
 
     fn cancel_rename(&mut self) {
@@ -119,7 +146,7 @@ impl Pets {
         Some((pet.label(),pet.values[1] as u32))
     }
 
-    pub fn battle_skills(&self) -> &[(usize,String,i32,u32)] {
+    pub(super) fn battle_skills(&self) -> &[PetSkill] {
         self.slots.iter().flatten().find(|p| p.values[24] & 15 == 2)
             .map_or(&[], |p| p.skills.as_slice())
     }
@@ -128,6 +155,9 @@ impl Pets {
         let (id,body) = text.split_once(' ')?;
         let id = integer(id)?;
         if id == -1 && op == "IsSy" && body == "0" {
+            self.drag = None;
+            self.swap = None;
+            self.skill_move = None;
             self.cancel_rename();
             self.name_sent = None;
             self.notice.clear();
@@ -159,15 +189,25 @@ impl Pets {
                 let index = field.parse::<usize>().ok()?;
                 if index >= 10 { return None; }
                 can_walk |= fields.next()? == "25600";
-                let name = fields.next()?;
-                let cost = fields.nth(1)?.parse().ok()?;
+                let mut name = String::new();
+                super::bag::append_field(&mut name,fields.next()?);
+                let mut description = String::new();
+                super::bag::append_field(&mut description,fields.next()?);
+                let cost = fields.next()?.parse().ok()?;
                 let flags = fields.nth(1)?.parse::<i32>().ok()? as u32;
                 fields.next()?;
-                skills.push((index, name.to_owned(), cost, flags));
+                skills.push(PetSkill { slot: index, name, description, cost, flags });
             }
             let pet = slot.as_mut()?;
             pet.skills = skills;
             pet.can_walk = can_walk;
+            if self.skill_move.is_some_and(|(index,_)| index == i) {
+                self.skill_move = None;
+                self.notice.clear();
+            }
+            if i == self.selected && matches!(self.drag.as_ref().map(|d| d.source),Some(PetRow::Skill(_))) {
+                self.drag = None;
+            }
         } else {
             let mut fields = body.split_terminator('|');
             let mask = integer(fields.next()?)? as u32;
@@ -193,6 +233,17 @@ impl Pets {
                     };
                 }
             }
+            if mask <= 1 {
+                self.drag = None;
+                if let Some(swap) = &mut self.swap {
+                    swap.remaining &= !(1 << i);
+                    if swap.remaining == 0 {
+                        self.selected = swap.select;
+                        self.swap = None;
+                        self.notice.clear();
+                    }
+                }
+            }
             if self.slots[self.selected].is_none() {
                 self.selected = self.slots.iter().position(Option::is_some).unwrap_or(0);
                 self.pending = None;
@@ -204,6 +255,7 @@ impl Pets {
     pub(super) fn bounds(&self) -> Rect { self.frame.place(panel()) }
 
     pub(super) fn hide(&mut self) {
+        self.drag = None;
         self.cancel_rename();
         self.open = false;
         self.show_gear = false;
@@ -212,6 +264,23 @@ impl Pets {
 
     pub fn update(&mut self, input: &FrameInput, connection: &Connection, tile: Option<Tile>, bag: &mut Bag, resources: &mut Resources) -> bool {
         let p = self.frame.place(panel());
+        if self.drag.is_some() && input.keys_pressed.contains(&KeyCode::Escape) {
+            self.drag = None;
+            return true;
+        }
+        let waiting = self.swap.as_ref().map(|swap| swap.started).or(self.skill_move.map(|(_,start)| start));
+        if let Some(start) = waiting {
+            if get_time()-start >= 6.0 {
+                self.swap = None;
+                self.skill_move = None;
+                self.notice = "换位未确认，请核对位置".into();
+            } else {
+                if clicked(input,WindowFrame::close(p,1.0)) || input.keys_pressed.contains(&KeyCode::Escape) {
+                    self.hide();
+                }
+                return p.contains(input.position.into());
+            }
+        }
         if let Some(edit) = &mut self.rename {
             if clicked(input,WindowFrame::close(p,1.0)) {
                 self.hide();
@@ -303,7 +372,47 @@ impl Pets {
             self.pending = None;
             self.notice = "状态未确认".into();
         }
-        let clicked_pet = crate::ui::list_selection(input,5,|i| row(p,i));
+        let mouse = input.position.into();
+        let mut hit = (0..5).find(|&i| row(p,i).contains(mouse)).map(PetRow::Pet);
+        if let Some(pet) = &self.slots[self.selected] {
+            if self.show_skills {
+                if let Some(i) = (0..pet.values[20].clamp(0,10) as usize).find(|&i| skill_row(p,i).contains(mouse)) {
+                    if !input.left.pressed || pet.skills.iter().any(|s| s.slot == i) {
+                        hit = Some(PetRow::Skill(i));
+                    }
+                }
+            }
+        }
+        if input.left.pressed && matches!(hit,Some(PetRow::Pet(i)) if self.slots[i].is_none()) { return true; }
+        let clicked_pet = match super::RowDrag::update(&mut self.drag,input,hit) {
+            Some((PetRow::Pet(a),PetRow::Pet(b),false)) if a == b => Some(a),
+            Some((PetRow::Pet(a),PetRow::Pet(b),true)) if a != b => {
+                bag.pet_gear.reset();
+                match connection.send(format!("Ukuy {} {}",number(a as i32),number(b as i32))) {
+                    Ok(()) => {
+                        let select = if self.selected == a { b } else if self.selected == b { a } else { self.selected };
+                        self.swap = Some(Swap { remaining: (1 << a) | (1 << b), select, started: get_time() });
+                        self.notice = "等待换位确认".into();
+                    }
+                    Err(e) => self.notice = e,
+                }
+                return true;
+            }
+            Some((PetRow::Skill(a),PetRow::Skill(b),true)) if a != b => {
+                match connection.send(format!("HJQp {} {} {}",number(self.selected as i32),
+                    number(a as i32),number(b as i32))) {
+                    Ok(()) => {
+                        self.skill_move = Some((self.selected,get_time()));
+                        self.notice = "等待技能换位确认".into();
+                    }
+                    Err(e) => self.notice = e,
+                }
+                return true;
+            }
+            Some(_) => return true,
+            None if self.drag.is_some() => return true,
+            None => None,
+        };
         if let Some(i) = clicked_pet {
             if self.slots[i].is_none() { return true; }
             if i != self.selected {
@@ -375,14 +484,19 @@ impl Pets {
         let p = self.bounds();
         let x = p.x+PADDING+210.0;
         let w = p.w-210.0-2.0*PADDING;
-        for (i,(_,name,cost,_)) in pet.skills.iter().enumerate() {
+        for (i,skill) in pet.skills.iter().enumerate() {
             let area = if self.show_skills {
-                Rect::new(x,p.y+85.0+i as f32*27.0,w,27.0)
+                skill_row(p,skill.slot)
             } else {
                 Rect::new(x+(i/5) as f32*w*0.5,p.y+238.0+(i%5) as f32*24.0,w*0.5,24.0)
             };
             if area.contains(mouse_position().into()) {
-                ui.tooltip(name,&format!("{}    消耗 MP {}",pet.label(),cost));
+                let mp = pet.values[5];
+                let warning = if skill.cost > mp { "（不足）" } else { "" };
+                let summary = format!("第 {} 栏　消耗 MP {}\n当前 MP {mp}{warning}",skill.slot+1,skill.cost);
+                let detail = skill.description.trim();
+                ui.tooltip_parts(&skill.name,&[&summary,if detail.is_empty() { "暂无技能说明" } else { detail }]);
+                break;
             }
         }
     }
@@ -398,6 +512,9 @@ impl Pets {
                     if pet.values[24] & 16 != 0 { "·散步" } else { "" }),
                     |label| ui.button_sized(row(p,i),label,i==self.selected,17));
             } else { ui.button(row(p,i),"空位",false); }
+            if let Some(drag) = &self.drag {
+                if let PetRow::Pet(source) = drag.source { drag.highlight(row(p,i),source == i); }
+            }
         }
         let Some(pet) = &self.slots[self.selected] else {
             ui.label("暂无宠物",p.x+PADDING+210.0,p.y+82.0,18,LIGHTGRAY);
@@ -438,11 +555,19 @@ impl Pets {
         if self.show_skills {
             ui.label("宠物技能",x,p.y+CONTENT_TOP+15.0,18,SKYBLUE);
             ui.label("消耗 MP",p.x+p.w-100.0,p.y+CONTENT_TOP+15.0,18,SKYBLUE);
-            if pet.skills.is_empty() { ui.label("暂无技能",x,p.y+104.0,18,LIGHTGRAY); }
-            for (i,(slot,name,cost,_)) in pet.skills.iter().enumerate() {
-                let y = p.y+104.0+i as f32*27.0;
-                ui.label_fmt(format_args!("{:02}   {}",slot+1,name),x,y,18,WHITE);
-                ui.label_fmt(format_args!("{cost}"),p.x+p.w-88.0,y,18,WHITE);
+            for i in 0..pet.values[20].clamp(0,10) as usize {
+                let area = skill_row(p,i);
+                let y = area.y+19.0;
+                if let Some(skill) = pet.skills.iter().find(|s| s.slot == i) {
+                    ui.label_fmt(format_args!("{:02}   {}",i+1,skill.name),x,y,18,WHITE);
+                    let color = if skill.cost > v[5] { ORANGE } else { WHITE };
+                    ui.label_fmt(format_args!("{}",skill.cost),p.x+p.w-88.0,y,18,color);
+                } else {
+                    ui.label_fmt(format_args!("{:02}   空栏位",i+1),x,y,18,GRAY);
+                }
+                if let Some(drag) = &self.drag {
+                    if let PetRow::Skill(source) = drag.source { drag.highlight(area,source == i); }
+                }
             }
             return;
         }
@@ -467,8 +592,8 @@ impl Pets {
         line(4,format_args!("地 {}    水 {}    火 {}    风 {}",v[16],v[17],v[18],v[19]));
         ui.label("宠物技能 / MP",x,p.y+230.0,18,SKYBLUE);
         if pet.skills.is_empty() { ui.label("暂无技能",x,p.y+256.0,16,LIGHTGRAY); }
-        for (i,(_,name,cost,_)) in pet.skills.iter().enumerate() {
-            ui.label_fmt(format_args!("{name:.7}  {cost}"),
+        for (i,skill) in pet.skills.iter().enumerate() {
+            ui.label_fmt(format_args!("{:.7}  {}",skill.name,skill.cost),
                 x+(i/5) as f32*(p.w-210.0-2.0*PADDING)*0.5,p.y+256.0+(i%5) as f32*24.0,16,WHITE);
         }
     }

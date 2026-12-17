@@ -26,6 +26,36 @@ use crate::input::FrameInput;
 use crate::audio::Audio;
 use crate::config::AudioConfig;
 
+struct RowDrag<T> {
+    source: T,
+    start: Vec2,
+    moved: bool,
+}
+
+impl<T: Copy> RowDrag<T> {
+    fn update(state: &mut Option<Self>, input: &FrameInput, hit: Option<T>) -> Option<(T,T,bool)> {
+        let mouse: Vec2 = input.position.into();
+        if input.left.pressed {
+            *state = hit.map(|source| Self { source, start: mouse, moved: false });
+        }
+        let drag = state.as_mut()?;
+        drag.moved |= drag.start.distance_squared(mouse) >= 25.0;
+        if input.left.down && !input.left.released { return None; }
+        let drag = state.take()?;
+        if !input.left.released { return None; }
+        Some((drag.source,hit?,drag.moved))
+    }
+
+    fn highlight(&self, rect: Rect, source: bool) {
+        if !self.moved { return; }
+        if rect.contains(mouse_position().into()) {
+            draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,3.0,GOLD);
+        } else if source {
+            draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,2.0,SKYBLUE);
+        }
+    }
+}
+
 fn menu_slot(index: usize) -> Rect {
     let reserve = if screen_width() >= 850.0 { 168.0 } else { 8.0 };
     let step = ((screen_width()-reserve)/8.0).min(78.0).max(8.0);
