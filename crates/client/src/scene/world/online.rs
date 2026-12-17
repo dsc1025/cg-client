@@ -133,6 +133,8 @@ fn packet(op: &str, fields: &[i32]) -> String {
 }
 
 impl Online {
+    pub fn player_image(&self) -> u32 { self.actor.as_ref().map_or(0,|a| a.animation.id) }
+
     pub(in crate::scene) fn map_bytes(&self) -> (usize, usize) {
         (self.level.map.storage_bytes(), self.minimap.buffer_bytes())
     }

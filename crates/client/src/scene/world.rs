@@ -31,6 +31,17 @@ pub(super) struct RolePreview {
 }
 
 impl RolePreview {
+    pub fn draw_in(&self, rect: Rect) {
+        let a = &self.actor;
+        let clip = &a.animation.clips[a.clip];
+        let Some(image) = self.textures.actor_image(a.pack,clip,a.player.index) else { return };
+        let size = image.texture.size();
+        let fit = size*(rect.w/size.x).min(rect.h/size.y).min(1.6);
+        draw_texture_ex(&image.texture,rect.x+(rect.w-fit.x)*0.5,rect.y+rect.h-fit.y,WHITE,
+            DrawTextureParams { dest_size: Some(fit), flip_x: clip.flags & 1 != 0,
+                flip_y: clip.flags & 2 != 0, ..Default::default() });
+    }
+
     pub fn new(resources: &Resources, image: u32) -> Option<Self> {
         let mut actor = online::actor(resources,image)?;
         let clips = &actor.animation.clips;

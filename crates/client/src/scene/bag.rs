@@ -2,19 +2,47 @@ use cg_core::{coords::Tile, resources::Resources};
 use macroquad::prelude::*;
 
 use super::assets::{Key, Textures};
+pub(super) mod gear;
 use crate::ui::{Edit, WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{PanelLayout, Ui, clicked}};
 
 const FIRST: usize = 8;
 const END: usize = FIRST + 20;
+const EQUIPMENT: [&str; FIRST] = ["头部","身体","手部一","手部二","足部","饰品一","饰品二","水晶"];
 
 struct Item {
+    id: i32,
+    kind: i32,
+    flags: u32,
+    two_handed: bool,
     name: String,
     detail: String,
     level: i32,
     count: i32,
-    destroyed_on_drop: bool,
     icon: Option<Key>,
+}
+
+impl Item {
+    fn destroyed_on_drop(&self) -> bool { self.flags & 0x20 != 0 }
+
+    fn equipment_hint(&self) -> &str {
+        if self.flags & 8 == 0 { "未鉴定，无法装备" }
+        else if self.flags & 0x80 == 0 { "当前无法装备" }
+        else if self.two_handed { "双手装备" }
+        else { "可装备" }
+    }
+
+    fn equipment(&self) -> Option<usize> {
+        match self.kind {
+            0..=7 => Some(2),
+            8 | 9 => Some(0),
+            10..=12 => Some(1),
+            13 | 14 => Some(4),
+            15..=21 | 55 => Some(5),
+            22 => Some(7),
+            _ => None,
+        }
+    }
 }
 
 enum GoldDrop {
@@ -26,6 +54,8 @@ enum GoldDrop {
 pub struct Bag {
     pub(super) frame: WindowFrame,
     slots: [Option<Item>; END],
+    pet_slots: [[Option<Item>;5];5],
+    pub(super) gear: gear::Gear,
     icons: Textures,
     pub open: bool,
     selected: Option<usize>,
@@ -48,27 +78,35 @@ struct BagLayout {
     action: Rect,
     discard: Rect,
     gold: Rect,
-    cells: [Rect; END - FIRST],
+    cells: [Rect; END],
     details: Rect,
 }
 
 impl BagLayout {
     fn new(frame: &WindowFrame) -> Self {
         let width = 696.0;
-        let mut panel = PanelLayout::centered(width, 396.0);
+        let height = 492.0;
+        let mut panel = PanelLayout::centered(width, height);
         panel.bounds = frame.place(panel.bounds);
         let close = WindowFrame::close(panel.bounds,panel.scale);
-        let action = panel.rect(width - PADDING - 132.0, 396.0 - PADDING - 38.0, 132.0, 38.0);
-        let discard = panel.rect(width - PADDING - 246.0, 396.0 - PADDING - 38.0, 104.0, 38.0);
-        let cells = std::array::from_fn(|i| panel.rect(PADDING + (i % 5) as f32 * 59.0,
-            CONTENT_TOP + (i / 5) as f32 * 59.0, 56.0, 56.0));
+        let action = panel.rect(width - PADDING - 132.0, height - PADDING - 38.0, 132.0, 38.0);
+        let discard = panel.rect(width - PADDING - 246.0, height - PADDING - 38.0, 104.0, 38.0);
+        let cells = std::array::from_fn(|slot| {
+            if slot < FIRST {
+                panel.rect(PADDING + slot as f32 * 85.0, 368.0, 56.0, 56.0)
+            } else {
+                let i = slot - FIRST;
+                panel.rect(PADDING + (i % 5) as f32 * 59.0,
+                    CONTENT_TOP + (i / 5) as f32 * 59.0, 56.0, 56.0)
+            }
+        });
         let details = panel.rect(332.0, CONTENT_TOP, width - 332.0 - PADDING, 262.0);
         let gold = panel.rect(202.0, 304.0, 110.0, 32.0);
         Self { panel, close, action, discard, gold, cells, details }
     }
 
     fn slot_at(&self, position: (f32, f32)) -> Option<usize> {
-        self.cells.iter().position(|cell| cell.contains(position.into())).map(|i| FIRST + i)
+        self.cells.iter().position(|cell| cell.contains(position.into()))
     }
 }
 
@@ -93,25 +131,22 @@ impl Bag {
         self.reset_selection();
     }
 
-    fn changed(&mut self, slot: usize) {
-        if self.selected == Some(slot) {
-            self.reset_selection();
-        }
-        for key in &mut self.shortcuts {
-            if *key == Some(slot) { *key = None; }
-        }
-    }
-
     pub fn receive(&mut self, op: &str, text: &str, resources: &mut Resources) -> Option<()> {
         match op {
-            "rU" => {
+            "rU" | "iKe" => {
+                let (pet,text) = if op == "iKe" {
+                    let (slot,body) = text.split_once(' ')?;
+                    let i = usize::try_from(integer(slot)?).ok()?;
+                    if i >= 5 { return None; }
+                    (Some(i),body)
+                } else { (None,text) };
                 let fields: Vec<_> = text.split('|').collect();
                 let mut changes = Vec::new();
                 let records = fields.chunks_exact(14);
                 if !records.remainder().is_empty() { return None; }
                 for f in records {
                     let slot = f[0].parse::<usize>().ok()?;
-                    if slot >= END { return None; }
+                    if slot >= END || (pet.is_some() && slot >= 5) { return None; }
                     let item = if f[1..].iter().all(|s| s.is_empty()) {
                         None
                     } else {
@@ -120,29 +155,52 @@ impl Bag {
                             resources.picture_by_serial(id as u32).ok().flatten().map(|pic| pic.key)
                         } else { None };
                         Some(Item {
+                            id: f[10].parse().ok()?,
+                            kind: f[11].parse().ok()?,
+                            flags: f[9].parse().ok()?,
+                            two_handed: f[5].parse::<i32>().ok()? & 8 != 0,
                             name: unpack(f[1]),
                             detail: format!("{}\n{}", unpack(f[3]), unpack(f[13])).trim().to_owned(),
                             level: f[8].parse().ok()?,
                             count: f[12].parse::<i32>().ok()?.max(1),
-                            destroyed_on_drop: f[9].parse::<u32>().ok()? & 0x20 != 0,
                             icon,
                         })
                     };
                     changes.push((slot, item));
                 }
                 for (slot, item) in changes {
-                    self.changed(slot);
+                    if let Some(i) = pet {
+                        self.gear.changed(i+1,slot);
+                        self.pet_slots[i][slot] = item;
+                        continue;
+                    }
+                    self.gear.changed(0,slot);
+                    if self.selected == Some(slot) { self.reset_selection(); }
+                    let same = self.slots[slot].as_ref().zip(item.as_ref())
+                        .is_some_and(|(a,b)| a.id == b.id && a.name == b.name);
+                    if !same {
+                        for key in &mut self.shortcuts {
+                            if *key == Some(slot) { *key = None; }
+                        }
+                    }
                     self.slots[slot] = item;
                 }
             }
             "vWpn" => {
                 let mut args = text.split_whitespace();
-                let a = integer(args.next()?)? as usize;
-                let b = integer(args.next()?)? as usize;
+                let a = integer(args.next()?)?;
+                let b = integer(args.next()?)?;
+                if (a,b) == (-1,-1) { return Some(()); }
+                let (a,b) = (a as usize,b as usize);
                 if a >= END || b >= END { return None; }
                 self.slots.swap(a,b);
-                self.changed(a);
-                self.changed(b);
+                self.gear.changed(0,a);
+                self.gear.changed(0,b);
+                if self.selected.is_some_and(|s| s == a || s == b) { self.reset_selection(); }
+                for key in &mut self.shortcuts {
+                    if *key == Some(a) { *key = Some(b); }
+                    else if *key == Some(b) { *key = Some(a); }
+                }
             }
             "LY" => {
                 if self.targeting.take().is_some() {
@@ -195,11 +253,40 @@ impl Bag {
         if let Some(slot) = BagLayout::new(&self.frame).slot_at(mouse_position()) {
             if let Some(item) = &self.slots[slot] {
                 ui.tooltip(&item.name,&format!("等级 {}   数量 {}\n{}",item.level,item.count,item.detail));
+            } else if let Some(label) = EQUIPMENT.get(slot) {
+                let hint = match slot {
+                    2 | 3 => "拖入武器或盾牌",
+                    5 | 6 => "拖入饰品",
+                    _ => "拖入对应部位的装备",
+                };
+                ui.tooltip(label,hint);
             }
         }
     }
 
+    fn equip_target(&self, slot: usize) -> Option<usize> {
+        let item = self.slots[slot].as_ref()?;
+        let first = item.equipment()?;
+        if matches!(first,2 | 5) {
+            for i in first..=first+1 {
+                if self.slots[i].as_ref().is_some_and(|other| {
+                    if first == 2 { other.two_handed || (item.kind == 7) == (other.kind == 7) }
+                    else { item.kind == other.kind }
+                }) { return Some(i); }
+            }
+            if first == 2 && item.two_handed && self.slots[first+1].is_some() { return Some(first+1); }
+            if self.slots[first].is_some() && self.slots[first+1].is_none() && !(first == 2 && item.two_handed) {
+                return Some(first+1);
+            }
+        }
+        Some(first)
+    }
+
     fn move_item(&mut self, connection: &Connection, from: usize, to: usize) {
+        if from < FIRST && to < FIRST && !matches!((from,to), (2,3) | (3,2) | (5,6) | (6,5)) {
+            self.notice = "只能互换两个手部或两个饰品格".into();
+            return;
+        }
         self.reset_selection();
         if let Err(e) = connection.send(format!("yi {} {} -1",number(from as i32),number(to as i32))) {
             self.notice = e;
@@ -208,7 +295,7 @@ impl Bag {
 
     pub(super) fn prepare(&mut self, resources: &mut Resources) {
         self.icons.begin();
-        for item in self.slots[FIRST..].iter().flatten() {
+        for item in self.slots.iter().chain(self.pet_slots.iter().flatten()).flatten() {
             if let Some(key) = item.icon { self.icons.prepare(key, resources); }
         }
         if self.targeting.is_some_and(|start| get_time()-start > 8.0) {
@@ -305,6 +392,15 @@ impl Bag {
             }
         }
         if let Some(slot) = self.selected {
+            let right = input.right.pressed && hovered == Some(slot);
+            if slot < FIRST {
+                if right || clicked(input,layout.action) {
+                    if let Some(to) = (FIRST..END).find(|&i| self.slots[i].is_none()) {
+                        self.move_item(connection,slot,to);
+                    } else { self.notice = "背包已满，请腾出空格或拖动换装".into(); }
+                }
+                return capture;
+            }
             if self.dropping {
                 if clicked(input,layout.discard) {
                     self.dropping = false;
@@ -321,7 +417,7 @@ impl Bag {
             if !self.confirm && self.targeting.is_none() && clicked(input,layout.discard) {
                 if let Some(item) = &self.slots[slot] {
                     self.dropping = true;
-                    self.notice = if item.destroyed_on_drop {
+                    self.notice = if item.destroyed_on_drop() {
                         format!("丢弃后将销毁全部 {} 件，无法拾回！",item.count)
                     } else {
                         format!("整组丢弃 {} 件，其他人也能拾取！",item.count)
@@ -329,8 +425,11 @@ impl Bag {
                 }
                 return true;
             }
-            let right = input.right.pressed && hovered == Some(slot);
             if self.targeting.is_none() && (right || clicked(input,layout.action)) {
+                if let Some(to) = self.equip_target(slot) {
+                    self.move_item(connection,slot,to);
+                    return true;
+                }
                 if let Some(pos) = tile {
                     if self.confirm {
                         self.reset_selection();
@@ -359,33 +458,25 @@ impl Bag {
         let font = |size| layout.panel.font_size(size);
         let hovered = if ui.interactive { layout.slot_at(mouse_position()) } else { None };
         let used = self.slots[FIRST..].iter().flatten().count();
-        self.frame.draw(ui,p,s,&format!("背包    {used} / 20"),0.0);
-        for i in FIRST..END {
-            let r = layout.cells[i-FIRST];
+        self.frame.draw(ui,p,s,&format!("背包与装备    {used} / 20"),0.0);
+        let target = self.selected.filter(|&i| i >= FIRST).and_then(|i| self.equip_target(i));
+        for (i,&r) in layout.cells.iter().enumerate() {
             let hover = hovered == Some(i);
-            let border = if self.selected == Some(i) { GOLD } else if hover { SKYBLUE } else { DARKGRAY };
+            let border = if self.selected == Some(i) { GOLD }
+                else if hover || target == Some(i) { SKYBLUE } else { DARKGRAY };
+            if let Some(label) = EQUIPMENT.get(i) {
+                let x = r.x + (r.w-ui.width(label,font(16)))*0.5;
+                ui.label(label,x,r.y-6.0*s,font(16),if target == Some(i) { SKYBLUE } else { LIGHTGRAY });
+            }
             draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(8,15,24,255));
             draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*s,border);
             let Some(item) = &self.slots[i] else { continue };
-            if let Some(icon) = item.icon.and_then(|k| self.icons.get(k)) {
-                let size = icon.texture.size();
-                let fit = size*(48.0/size.x.max(size.y)).min(1.0)*s;
-                draw_texture_ex(&icon.texture,r.x+r.w*0.5-fit.x*0.5,r.y+r.h*0.5-fit.y*0.5,WHITE,
-                    DrawTextureParams { dest_size: Some(fit), ..Default::default() });
-            } else {
-                ui.label(&item.name.chars().take(2).collect::<String>(),r.x+6.0*s,r.y+30.0*s,font(19),WHITE);
-            }
-            if item.count > 1 {
-                let n = item.count.to_string();
-                let x = r.x+52.0*s-ui.width(&n,font(17));
-                draw_rectangle(x-2.0*s,r.y+35.0*s,r.x+54.0*s-x,19.0*s,Color::new(0.0,0.0,0.0,0.8));
-                ui.label(&n,x,r.y+51.0*s,font(17),WHITE);
-            }
+            self.draw_item(ui,item,r,&layout.panel);
         }
         let balance = gold.map_or_else(|| "—".into(),|n| n.to_string());
         ui.label(&format!("金币  {balance}"),p.x+PADDING*s,p.y+326.0*s,font(18),GOLD);
         if !self.editing_gold() { ui.button_sized(layout.gold,"丢弃金币",false,font(17)); }
-        ui.label(&self.notice,p.x+PADDING*s,p.y+364.0*s,font(17),GOLD);
+        ui.label(&self.notice,p.x+PADDING*s,p.y+460.0*s,font(17),GOLD);
         let x = layout.details.x;
         let first_line = layout.details.y + 19.0*s;
         let size = font(18);
@@ -405,23 +496,33 @@ impl Bag {
             ui.button_sized(layout.discard,"取消",false,font(20));
             return;
         }
-        if let Some(item) = self.selected.and_then(|i| self.slots[i].as_ref()) {
-            let text = format!("{}\n等级 {}    数量 {}\n{}",item.name,item.level,item.count,item.detail);
+        if let Some((slot,item)) = self.selected.and_then(|i| Some((i,self.slots[i].as_ref()?))) {
+            let location = if slot < FIRST { format!("已装备 · {}",EQUIPMENT[slot]) }
+                else if target.is_some() { item.equipment_hint().to_owned() }
+                else { format!("数量 {}",item.count) };
+            let text = format!("{}\n等级 {}    {location}\n{}",item.name,item.level,item.detail);
             for (i,line) in ui.wrap(&text,layout.details.w,size).iter().enumerate() {
                 let y = first_line + i as f32*23.0*s;
                 if y > layout.details.y + layout.details.h { break; }
                 ui.label(line,x,y,size,if i == 0 { GOLD } else { WHITE });
             }
-            if self.dropping {
+            if slot < FIRST {
+                ui.button_sized(layout.action,"卸下",false,font(20));
+            } else if self.dropping {
                 ui.button_sized(layout.discard,"取消",false,font(20));
-                ui.button_sized(layout.action,if item.destroyed_on_drop { "确认销毁" } else { "确认丢弃" },true,font(20));
+                ui.button_sized(layout.action,if item.destroyed_on_drop() { "确认销毁" } else { "确认丢弃" },true,font(20));
             } else if self.targeting.is_none() {
                 if !self.confirm { ui.button_sized(layout.discard,"丢弃",false,font(20)); }
-                ui.button_sized(layout.action,if self.confirm { "确认使用" } else { "对自己使用" },self.confirm,font(21));
+                let action = if let Some(to) = target {
+                    if self.slots[to].is_some() { "替换装备" } else { "装备" }
+                } else if self.confirm { "确认使用" } else { "对自己使用" };
+                ui.button_sized(layout.action,action,self.confirm,font(21));
             }
         } else {
             ui.label("选择物品查看详情",x,first_line,font(19),SKYBLUE);
-            ui.label("左键查看或拖动    右键使用",x,first_line+32.0*s,font(17),LIGHTGRAY);
+            ui.label("左键查看，拖动整组移动或堆叠",x,first_line+32.0*s,font(17),LIGHTGRAY);
+            ui.label("右键使用物品、穿戴或卸下装备",x,first_line+60.0*s,font(17),LIGHTGRAY);
+            ui.label("拖到下方装备格可指定换装位置",x,first_line+88.0*s,font(17),LIGHTGRAY);
         }
         if let Some((slot, start)) = self.drag {
             let mouse = Vec2::from(mouse_position());
@@ -437,6 +538,25 @@ impl Bag {
             } else {
                 ui.label(&item.name,center.x,center.y,font(18),GOLD);
             }
+        }
+    }
+
+    fn draw_item(&self, ui: &Ui, item: &Item, r: Rect, panel: &PanelLayout) {
+        let s = panel.scale;
+        let font = |size| panel.font_size(size);
+        if let Some(icon) = item.icon.and_then(|k| self.icons.get(k)) {
+            let size = icon.texture.size();
+            let fit = size*(48.0/size.x.max(size.y)).min(1.0)*s;
+            draw_texture_ex(&icon.texture,r.x+r.w*0.5-fit.x*0.5,r.y+r.h*0.5-fit.y*0.5,WHITE,
+                DrawTextureParams { dest_size: Some(fit), ..Default::default() });
+        } else {
+            ui.label(&item.name.chars().take(2).collect::<String>(),r.x+6.0*s,r.y+30.0*s,font(19),WHITE);
+        }
+        if item.count > 1 {
+            let n = item.count.to_string();
+            let x = r.x+52.0*s-ui.width(&n,font(17));
+            draw_rectangle(x-2.0*s,r.y+35.0*s,r.x+54.0*s-x,19.0*s,Color::new(0.0,0.0,0.0,0.8));
+            ui.label(&n,x,r.y+51.0*s,font(17),WHITE);
         }
     }
 }

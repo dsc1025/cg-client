@@ -333,6 +333,7 @@ impl Login {
             "aPc" | "UU" | "jv" | "kg" | "Ov" | "Sc" => self.desktop.status.receive(op, rest, connection),
             "IsSy" | "AU" | "OBee" => {
                 if self.desktop.pets.receive(op,rest).is_none() { log::warn!("Invalid pet packet {op}"); }
+                else if op == "IsSy" { self.desktop.bag.sync_pets(&self.desktop.pets); }
             }
             "LYIm" | "Gn" if self.world.is_some() => {
                 let was_active = self.battle.active;
@@ -348,8 +349,8 @@ impl Login {
                     log::warn!("Invalid skill packet {op}");
                 }
             }
-            "rU" | "vWpn" | "LY" => {
-                if op != "LY" { self.desktop.skills.inventory_changed(); }
+            "rU" | "vWpn" | "LY" | "iKe" => {
+                if matches!(op,"rU" | "vWpn") { self.desktop.skills.inventory_changed(); }
                 if self.desktop.bag.receive(op, rest, resources).is_none() {
                     log::warn!("Invalid inventory packet {op}");
                 }
@@ -522,7 +523,7 @@ impl Login {
                 world.minimap.toggle();
                 true
             } else {
-                self.desktop.update(input,connection,resources,world.stationary_tile(),audio,show_stats)
+                self.desktop.update(input,connection,resources,world.stationary_tile(),audio,show_stats,world.player_image())
             };
             world.update(dt, input, resources, effects, connection, &mut self.messages, panel_input)?;
         } else if let State::ConfirmDelete(id) = self.state {

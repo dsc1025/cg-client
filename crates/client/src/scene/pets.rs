@@ -63,8 +63,26 @@ fn state(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING+i as f32*92.0,p.y+p.
 fn abandon(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-102.0,state(p,0).y,102.0,38.0) }
 fn details(p: Rect) -> Rect { Rect::new(p.x+p.w-150.0,p.y+5.0,96.0,34.0) }
 fn skills(p: Rect) -> Rect { Rect::new(details(p).x-84.0,p.y+5.0,76.0,34.0) }
+fn equipment(p: Rect) -> Rect { Rect::new(skills(p).x-84.0,p.y+5.0,76.0,34.0) }
 
 impl Pets {
+    pub(super) fn equipment_request(&self, input: &FrameInput) -> Option<usize> {
+        (!self.abandoning && self.slots[self.selected].is_some() && clicked(input,equipment(self.bounds())))
+            .then_some(self.selected)
+    }
+
+    pub(super) fn select_equipment(&mut self, index: usize) {
+        self.selected = index;
+        self.notice.clear();
+    }
+
+    pub(super) fn selected_slot(&self) -> usize { self.selected }
+
+    pub(super) fn equipment_info(&self, index: usize) -> Option<(&str,u32)> {
+        let pet = self.slots.get(index)?.as_ref()?;
+        Some((pet.label(),pet.values[1] as u32))
+    }
+
     pub fn battle_skills(&self) -> &[(usize,String,i32,u32)] {
         self.slots.iter().flatten().find(|p| p.values[24] & 15 == 2)
             .map_or(&[], |p| p.skills.as_slice())
@@ -224,7 +242,7 @@ impl Pets {
     pub fn draw(&self, ui: &Ui) {
         if !self.open { return; }
         let p = self.frame.place(panel());
-        self.frame.draw(ui,p,1.0,"宠物状态",200.0);
+        self.frame.draw(ui,p,1.0,"宠物状态",284.0);
         ui.button(skills(p),"技能",self.show_skills);
         for (i,slot) in self.slots.iter().enumerate() {
             let label = slot.as_ref().map_or_else(|| "空位".into(),|pet| {
@@ -238,6 +256,7 @@ impl Pets {
             return;
         };
         let v = &pet.values;
+        if !self.abandoning { ui.button(equipment(p),"装备",false); }
         let x = p.x+PADDING+210.0;
         ui.button(details(p),if self.detailed { "概况" } else { "详细" },false);
         if self.abandoning {
