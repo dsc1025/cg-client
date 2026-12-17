@@ -1,4 +1,5 @@
 mod animation;
+mod album;
 mod assets;
 pub(crate) use assets::take_icon_timings;
 mod audio_browser;

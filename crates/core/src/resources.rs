@@ -29,6 +29,12 @@ pub struct GraphicPack {
     data: PathBuf,
 }
 
+pub struct AlbumEntry {
+    pub name: String,
+    pub tribe: usize,
+    pub image: u32,
+}
+
 pub struct Graphic {
     pub id: u32,
     pub offset: u32,
@@ -66,6 +72,7 @@ pub struct Resources {
     pub maps: Vec<map::MapFile>,
     pub sounds: BTreeMap<u16, PathBuf>,
     pub warps: map::Warps,
+    pub album: BTreeMap<u16, AlbumEntry>,
     tiles: Option<map::TileIndex>,
     tile_worker: Option<std::thread::JoinHandle<(io::Result<map::TileIndex>, map::MapLoadStats)>>,
     tile_report: Option<io::Result<map::MapLoadStats>>,
@@ -134,6 +141,22 @@ impl Resources {
             }
         }
         Ok(resources)
+    }
+
+    pub fn load_album(&mut self, path: &Path) -> io::Result<()> {
+        let data = fs::read_to_string(path)?;
+        for line in data.trim_start_matches('\u{feff}').lines() {
+            if line.is_empty() || line.starts_with('#') { continue; }
+            let mut fields = line.split('\t');
+            let name = fields.next().unwrap_or_default();
+            let tribe = fields.nth(3).and_then(|v| v.parse().ok());
+            let image = fields.nth(25).and_then(|v| v.parse().ok());
+            let id = fields.nth(2).and_then(|v| v.parse::<u16>().ok());
+            if let (Some(id @ 1..=959), Some(tribe), Some(image)) = (id, tribe, image) {
+                self.album.entry(id).or_insert_with(|| AlbumEntry { name: name.into(), tribe, image });
+            }
+        }
+        Ok(())
     }
 
     pub fn palette_name(&self) -> &str {

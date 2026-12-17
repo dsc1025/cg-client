@@ -337,6 +337,11 @@ impl Login {
                 self.wait(State::Loading, "正在加载地图");
             }
             "PudO" => self.player = integer(code),
+            "Ilz" => {
+                if integer(code).is_none() || self.desktop.album.receive(text, resources).is_none() {
+                    log::warn!("Invalid album packet");
+                }
+            }
             "aPc" | "UU" | "jv" | "kg" | "Ov" | "Sc" => self.desktop.status.receive(op, rest, connection),
             "IsSy" | "AU" | "OBee" => {
                 if self.desktop.pets.receive(op,rest).is_none() { log::warn!("Invalid pet packet {op}"); }
@@ -697,7 +702,7 @@ impl Login {
             let name = self.roles.get(self.selected).map_or("", |role| role.name.as_str());
             world.draw(ui, resources, &self.messages, name, self.desktop.status.map_titles(), self.desktop.show_names());
             if !self.messages.modal() && self.state == State::Playing {
-                self.desktop.draw(ui,audio);
+                self.desktop.draw(ui,audio,resources);
             }
             if !self.message.is_empty() { ui.center(&self.message, screen_height() * 0.5, 26, GOLD); }
             return;

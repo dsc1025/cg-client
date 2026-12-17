@@ -23,6 +23,10 @@ pub async fn run(mut config: Config) {
         log::warn!("Cannot start graphic index preload: {error}");
     }
     if let Some(path) = &config.warp_file {
+        let album = path.with_file_name("enemybase.txt");
+        if let Err(error) = resources.load_album(&album) {
+            log::warn!("Cannot read album {}: {error}", album.display());
+        }
         match cg_core::resources::map::read_warps(path) {
             Ok(warps) => resources.warps = warps,
             Err(error) => log::warn!("Cannot read {}: {error}", path.display()),

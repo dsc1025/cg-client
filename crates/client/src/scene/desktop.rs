@@ -5,9 +5,9 @@ use crate::{audio::{Audio,Channel},input::FrameInput,network::Connection,ui::{Sk
 use super::{bag::Bag,pets::Pets,skills::Skills,status::Status,menu_slot};
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Panel { Status, Skills, Bag, Pets, Gear }
+enum Panel { Status, Skills, Bag, Pets, Gear, Album }
 
-const PANELS: [Panel;5] = [Panel::Status,Panel::Skills,Panel::Bag,Panel::Pets,Panel::Gear];
+const PANELS: [Panel;6] = [Panel::Status,Panel::Skills,Panel::Bag,Panel::Pets,Panel::Gear,Panel::Album];
 const MENU: [(Panel,&str);5] = [(Panel::Status,"状态"),(Panel::Skills,"技能"),(Panel::Gear,"装备"),
     (Panel::Bag,"物品"),(Panel::Pets,"宠物")];
 const KEYS: [KeyCode;5] = [KeyCode::C,KeyCode::K,KeyCode::B,KeyCode::P,KeyCode::V];
@@ -44,6 +44,7 @@ pub(super) struct Desktop {
     pub skills: Skills,
     pub bag: Bag,
     pub pets: Pets,
+    pub album: super::album::Album,
     order: Vec<Panel>,
     prefs: Preferences,
     settings: bool,
@@ -75,6 +76,7 @@ impl Desktop {
             Panel::Bag => &mut self.bag.frame,
             Panel::Gear => &mut self.bag.gear.frame,
             Panel::Pets => &mut self.pets.frame,
+            Panel::Album => &mut self.album.frame,
         }
     }
 
@@ -85,6 +87,7 @@ impl Desktop {
             Panel::Bag => self.bag.bounds(),
             Panel::Gear => self.bag.gear.layout().bounds,
             Panel::Pets => self.pets.bounds(),
+            Panel::Album => self.album.bounds(),
         }
     }
 
@@ -105,6 +108,7 @@ impl Desktop {
             Panel::Bag => self.bag.hide(),
             Panel::Gear => self.bag.gear.hide(),
             Panel::Pets => self.pets.hide(),
+            Panel::Album => self.album.hide(),
         }
         self.order.retain(|&p| p != id);
     }
@@ -130,6 +134,7 @@ impl Desktop {
             Panel::Bag => self.bag.open = true,
             Panel::Gear => self.bag.gear.open = true,
             Panel::Pets => self.pets.open = true,
+            Panel::Album => self.album.open = true,
         }
         self.front(id);
     }
@@ -239,6 +244,11 @@ impl Desktop {
                 for (i,(id,_)) in MENU.into_iter().enumerate() {
                     if clicked(input,menu_slot(i)) { self.toggle(id); return true; }
                 }
+                if clicked(input,menu_slot(6)) {
+                    self.toggle(Panel::Album);
+                    if self.album.open { self.album.prepare(resources); }
+                    return true;
+                }
                 if clicked(input,menu_slot(7)) { self.settings = true; }
                 if self.bag.quick_input(input) {
                     self.front(Panel::Bag);
@@ -260,6 +270,7 @@ impl Desktop {
             Panel::Bag => (self.bag.update(input,connection,tile,self.status.gold()),self.bag.open),
             Panel::Gear => (self.bag.update_gear(input,connection),self.bag.gear.open),
             Panel::Pets => (self.pets.update(input,connection,tile,&mut self.bag,resources),self.pets.open),
+            Panel::Album => (self.album.update(input,resources),self.album.open),
         };
         if moving && input.left.released { self.save(); }
         if !open { self.close(id); }
@@ -272,7 +283,7 @@ impl Desktop {
         themed
     }
 
-    pub fn draw(&self, ui: &Ui, audio: &Audio) {
+    pub fn draw(&self, ui: &Ui, audio: &Audio, resources: &Resources) {
         let mut ui = ui.clone();
         self.status.hud(&ui);
         let hit = self.hit(mouse_position());
@@ -281,10 +292,9 @@ impl Desktop {
             let active = self.order.contains(&id);
             ui.button_sized(menu_slot(i),label,active,18);
         }
-        for (i,label) in ["名片","图鉴"].iter().enumerate() {
-            let r = menu_slot(i+5);
-            ui.label(label,r.x+(r.w-ui.width(label,18))*0.5,r.y+23.0,18,GRAY);
-        }
+        let r = menu_slot(5);
+        ui.label("名片",r.x+(r.w-ui.width("名片",18))*0.5,r.y+23.0,18,GRAY);
+        ui.button_sized(menu_slot(6),"图鉴",self.album.open,18);
         ui.button_sized(menu_slot(7),"系统",false,18);
         self.bag.draw_quick(&ui);
         for &id in &self.order {
@@ -296,6 +306,7 @@ impl Desktop {
                 Panel::Bag => self.bag.draw(&ui,self.status.gold()),
                 Panel::Gear => self.bag.draw_gear(&ui),
                 Panel::Pets => self.pets.draw(&ui,&self.bag),
+                Panel::Album => self.album.draw(&ui,resources),
             }
         }
         ui.interactive = true;
