@@ -15,7 +15,7 @@ pub struct AudioConfig {
 impl Default for AudioConfig {
     fn default() -> Self {
         Self {
-            music_volume: 30,
+            music_volume: 50,
             effect_volume: 60,
             muted: false,
             title_bgm: 217,

@@ -169,7 +169,12 @@ impl Audio {
     }
 
     fn gain(&self, channel: Channel) -> f32 {
-        if self.config.muted { 0.0 } else { self.volume(channel) as f32 / 100.0 }
+        if self.config.muted { return 0.0; }
+        let volume = self.volume(channel) as f32 / 100.0;
+        match channel {
+            Channel::Music => volume * 0.5,
+            Channel::Effect => volume,
+        }
     }
 
     pub fn adjust(&mut self, channel: Channel, step: i16) {
