@@ -202,6 +202,7 @@ impl Follower {
 }
 
 pub struct Online {
+    pub(in crate::scene) bgm: u16,
     level: Level,
     cache: Option<map_cache::MapCache>,
     pub(in crate::scene) minimap: MiniMap,
@@ -296,7 +297,9 @@ impl Online {
             visible: Vec::new(), textures: Textures::default(), loading: Some(MapLoad::default()),
             streaming: None,
         };
+        let track = u16::try_from(music).unwrap_or(0);
         let world = Self {
+            bgm: if track > 0 { track } else { audio.config.world_bgm },
             level, cache, minimap, group, sequence, player, actor: actor(resources, image),
             follower: None, pet_placement: None,
             entities: BTreeMap::new(), hits: Vec::new(), labels: Default::default(),
@@ -307,8 +310,7 @@ impl Online {
             message: "正在加载地块".into(), ready: false, deadline: get_time() + 20.0,
         };
         world.request(pos, true, connection)?;
-        let track = u16::try_from(music).unwrap_or(0);
-        audio.select_scene(if track > 0 { track } else { audio.config.world_bgm });
+        audio.select_scene(world.bgm);
         Ok(world)
     }
 

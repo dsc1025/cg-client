@@ -10,6 +10,8 @@ use super::{assets::Effects, desktop::Desktop, messages::Messages, world::{Battl
 
 use roles::Role;
 
+const BATTLE_BGM: u16 = 205;
+
 fn draw_action(ui: &Ui, rect: Rect, label: &str, active: bool, size: u16, pending: bool) {
     if !pending { return ui.button_sized(rect,label,active,size); }
     draw_rectangle(rect.x,rect.y,rect.w,rect.h,DARKGRAY);
@@ -351,6 +353,7 @@ impl Login {
                 let was_active = self.battle.active;
                 if self.battle.receive(op,rest,resources).is_none() { log::warn!("Invalid battle packet {op}"); }
                 if self.battle.active && !was_active {
+                    audio.select_scene(BATTLE_BGM);
                     self.desktop.close_all();
                     self.messages.change_map();
                     if let Some(world) = &mut self.world { world.interrupt_walk(); }
@@ -530,7 +533,9 @@ impl Login {
             }
             if self.battle.active {
                 step.next("battle");
-                return self.battle.update(input,connection,&self.desktop.skills,&self.desktop.pets,resources,dt,effects);
+                self.battle.update(input,connection,&self.desktop.skills,&self.desktop.pets,resources,dt,effects)?;
+                if !self.battle.active { audio.select_scene(world.bgm); }
+                return Ok(());
             }
             step.next("desktop");
             let panel_input = if revision != self.map_revision || !world.ready() {
