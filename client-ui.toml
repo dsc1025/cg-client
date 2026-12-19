@@ -2,8 +2,8 @@ warm = true
 hide_names = false
 show_stats = false
 muted = false
-music_volume = 15
-positions = [[222.0, 144.0], [310.0, 195.0], [114.0, 229.0], [41.0, 264.0], [798.0, 166.0], [-1.0, -1.0]]
+music_volume = 5
+positions = [[222.0, 144.0], [310.0, 195.0], [526.0, 273.0], [41.0, 264.0], [798.0, 166.0], [-1.0, -1.0]]
 
 [skin]
 header = [29, 53, 74, 235]

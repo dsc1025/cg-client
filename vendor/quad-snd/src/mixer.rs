@@ -2,11 +2,19 @@ use crate::{AudioContext, PlaySoundParams};
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::convert::{TryFrom, TryInto};
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::mpsc;
 
+#[derive(Debug)]
+struct SoundData {
+    samples: Vec<f32>,
+    loop_range: Range<usize>,
+}
+
 enum AudioMessage {
-    AddSound(u32, Vec<f32>),
+    AddSound(u32, SoundData),
     Play(u32, u32, bool, f32),
     Stop(u32),
     StopAll(u32),
@@ -20,31 +28,14 @@ pub struct SoundState {
     sound_id: u32,
     play_id: u32,
     sample: usize,
-    data: Arc<Vec<f32>>,
+    data: Arc<SoundData>,
     looped: bool,
     volume: f32,
 }
 
-impl SoundState {
-    fn get_samples(&mut self, n: usize) -> &[f32] {
-        let data = &self.data[self.sample..];
-
-        self.sample += n;
-
-        match data.get(..n) {
-            Some(data) => data,
-            None => data,
-        }
-    }
-
-    fn rewind(&mut self) {
-        self.sample = 0;
-    }
-}
-
 pub struct Mixer {
     rx: mpsc::Receiver<AudioMessage>,
-    sounds: HashMap<u32, Arc<Vec<f32>>>,
+    sounds: HashMap<u32, Arc<SoundData>>,
     mixer_state: Vec<SoundState>,
 }
 
@@ -75,14 +66,20 @@ impl Playback {
 
 impl MixerControl {
     pub fn load(&self, data: &[u8]) -> u32 {
-        self.add_samples(load_samples_from_file(data).unwrap())
+        let samples = load_samples_from_file(data).unwrap();
+        let loop_range = wav_loop(data, samples.len()).unwrap_or(0..samples.len());
+        self.add_sound(SoundData { samples, loop_range })
     }
 
     pub fn add_samples(&self, samples: Vec<f32>) -> u32 {
+        self.add_sound(SoundData { loop_range: 0..samples.len(), samples })
+    }
+
+    fn add_sound(&self, data: SoundData) -> u32 {
         let sound_id = self.sound_id.get();
 
         self.tx
-            .send(crate::mixer::AudioMessage::AddSound(sound_id, samples))
+            .send(crate::mixer::AudioMessage::AddSound(sound_id, data))
             .unwrap_or_else(|_| println!("Audio thread died"));
         self.sound_id.set(sound_id + 1);
 
@@ -214,33 +211,65 @@ impl Mixer {
         let mut i = 0;
 
         while let Some(sound) = self.mixer_state.get_mut(i) {
-            let volume = sound.volume;
-            let mut remainder = buffer.len();
-
-            loop {
-                let samples = sound.get_samples(remainder);
-
-                for (b, s) in buffer.iter_mut().zip(samples) {
-                    *b += s * volume;
+            let data = &sound.data;
+            let end = if sound.looped { data.loop_range.end } else { data.samples.len() };
+            let mut written = 0;
+            while written < buffer.len() {
+                let count = (end - sound.sample).min(buffer.len() - written);
+                let samples = &data.samples[sound.sample..sound.sample + count];
+                for (b, s) in buffer[written..].iter_mut().zip(samples) {
+                    *b += s * sound.volume;
                 }
-
-                remainder -= samples.len();
-
-                if remainder > 0 && sound.looped {
-                    sound.rewind();
-                    continue;
+                written += count;
+                sound.sample += count;
+                if sound.sample == end {
+                    if !sound.looped { break; }
+                    sound.sample = data.loop_range.start;
                 }
-
-                break;
             }
 
-            if remainder > 0 {
+            if !sound.looped && sound.sample == end {
                 self.mixer_state.swap_remove(i);
             } else {
                 i += 1;
             }
         }
     }
+}
+
+fn wav_loop(bytes: &[u8], sample_count: usize) -> Option<Range<usize>> {
+    fn word(bytes: &[u8], offset: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+    }
+
+    if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let riff_size = (word(bytes, 4)? as usize).min(bytes.len() - 8);
+    let mut chunks = bytes.get(12..8 + riff_size)?;
+    let mut rate = None;
+    let mut points = None;
+    while chunks.len() >= 8 {
+        let size = word(chunks, 4)? as usize;
+        let body = chunks[8..].get(..size)?;
+        match &chunks[..4] {
+            b"fmt " => rate = Some(word(body, 4)?),
+            b"smpl" if word(body, 28)? > 0 && word(body, 40)? == 0 => {
+                points = Some((word(body, 44)?, word(body, 48)?));
+            }
+            _ => {}
+        }
+        if rate.is_some() && points.is_some() { break; }
+        chunks = chunks.get(8 + size + (size & 1)..)?;
+    }
+    let rate = u64::from(rate?);
+    let (start, end) = points?;
+    if rate == 0 || start > end { return None; }
+    // smpl uses inclusive source frames. The mixer uses interleaved 44.1 kHz stereo samples.
+    let index = |frame: u64| usize::try_from(frame * 44_100 / rate * 2).ok();
+    let start = index(u64::from(start))?;
+    let end = index(u64::from(end) + 1)?;
+    if start < end && end <= sample_count { Some(start..end) } else { None }
 }
 
 /// Parse ogg/wav/etc and get  resampled to 44100, 2 channel data
