@@ -333,7 +333,7 @@ fn build(id: u32, width: u32, height: u32, tiles: &TileIndex, cuts: Option<Vec<u
         let mut margin = (32.0_f32, 24.0_f32);
         for i in 0..n {
             let (ground, object, flag) = read(i);
-            let exit = flag & 0xff == 10;
+            let exit = matches!(flag & 0xff, 10 | 11);
             let mut ground_passage = 0;
             let mut object_passage = 1;
             for (id, is_object) in [(ground, false), (object, true)] {

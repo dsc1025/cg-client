@@ -681,15 +681,17 @@ impl Online {
         if stepped { self.sent = None; }
         if let Some(actor) = &mut self.actor { actor.update(walker, dt, effects); }
         if self.level.follow { self.level.camera.focus(walker.position()); }
-        if self.ready && self.warp.is_none() && self.group != 3
+        let event = self.level.map.cell(tile).filter(|cell| cell.exit)
+            .map_or(0, |cell| i32::from(cell.flags & 0xff));
+        if self.ready && self.warp.is_none()
             && (stepped || (!consumed && walker.destination().is_none() && input.keys_pressed.contains(&KeyCode::Enter)))
-            && self.level.map.cell(tile).is_some_and(|cell| cell.exit) {
+            && event != 0 {
             walker.stop();
             self.pending_npc = None;
             self.hovered = None;
             self.selected = None;
             self.event_sequence = self.event_sequence.wrapping_add(1);
-            connection.send(packet("pg", &[10, self.event_sequence, tile.x, tile.y, 8]))?;
+            connection.send(packet("pg", &[event, self.event_sequence, tile.x, tile.y, 8]))?;
             self.warp = Some((self.event_sequence, get_time() + 5.0));
             self.message = "正在传送".into();
         } else if self.warp.is_none() && tile.x.abs_diff(self.requested.x).max(tile.y.abs_diff(self.requested.y)) >= 4 {
@@ -849,7 +851,9 @@ impl Online {
             return Ok(false);
         };
         let target = &self.entities[&id];
-        if !input.right.pressed && !target.is_city_stone(&self.level.map) { return Ok(false); }
+        if !input.right.pressed && !target.is_city_stone(&self.level.map) {
+            return Ok(matches!(target.kind, Kind::Item | Kind::Gold));
+        }
         let Some(walker) = &mut self.level.walker else { return Ok(false) };
         if target.kind == Kind::Npc {
             self.pending_npc = Some(id);
