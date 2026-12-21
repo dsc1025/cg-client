@@ -13,11 +13,13 @@ struct Layout {
 }
 
 fn display_name(server: &Server, index: usize) -> String {
-    let name = server.name.trim();
-    if name.is_empty() || name == server.address.trim() {
+    let address = server.address.trim();
+    if !address.is_empty() {
+        address.to_owned()
+    } else if server.name.trim().is_empty() {
         format!("服务器 {}",index+1)
     } else {
-        name.to_owned()
+        server.name.trim().to_owned()
     }
 }
 
