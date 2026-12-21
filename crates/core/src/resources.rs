@@ -163,16 +163,24 @@ impl Resources {
         self.palettes.get(self.active_palette).map_or("None", |p| p.0.as_str())
     }
 
-    pub fn select_world_palette(&mut self, id: i32) -> bool {
+    fn world_palette_index(&self, id: i32) -> Option<usize> {
         const SUFFIXES: &[&str] = &[
             "00","01","02","03","04","05","06","07","08","09","10","11","12","13","14","15",
             "opA","opB","opC","black","white","logo00","logo01","logo02J","idpass","opDJ",
             "logo02","opAex","opBex","ld2","ssv2","tiex","tiv2_1","tiv2_2","e_s","logo02cn",
             "logo36cn","logo37cn","10","06","08","04","14","15","e_s",
         ];
-        let Some(suffix) = SUFFIXES.get(id as usize) else { return false };
-        let previous = self.active_palette;
-        self.select_palette(&format!("palet_{suffix}.cgp")) && self.active_palette != previous
+        let name = format!("palet_{}.cgp", SUFFIXES.get(id as usize)?);
+        self.palettes.iter().position(|p| p.0.eq_ignore_ascii_case(&name))
+    }
+
+    pub fn world_palette(&self, id: i32) -> Option<&Palette> {
+        Some(self.palettes[self.world_palette_index(id)?].1.as_ref())
+    }
+
+    pub fn select_world_palette(&mut self, id: i32) -> bool {
+        let Some(index) = self.world_palette_index(id) else { return false };
+        std::mem::replace(&mut self.active_palette, index) != index
     }
 
     pub fn select_palette(&mut self, name: &str) -> bool {

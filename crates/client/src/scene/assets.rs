@@ -86,6 +86,7 @@ impl ImageEntry {
 
 #[derive(Default)]
 pub struct Textures {
+    pub(super) indexed: bool,
     entries: HashMap<(Key, u16), Option<ImageEntry>>,
     tick: u64,
     bytes: usize,
@@ -166,7 +167,9 @@ impl Textures {
         let source = resources.graphic(key.0, key.1);
         step.next("rgba_decode");
         let image = match source {
-            Ok((graphic, _, palette)) => match graphic.animation_rgba(palette, selected.as_deref()) {
+            Ok((graphic, _, palette)) => match graphic.animation_rgba(
+                if self.indexed { Some(&cg_core::resources::Palette::INDEXED) } else { palette },
+                selected.as_deref()) {
                 Ok(rgba) => {
                     let opaque = if usage == ImageUse::Entity {
                         step.next("hit_mask");

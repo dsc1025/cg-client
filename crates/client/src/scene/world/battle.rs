@@ -195,6 +195,7 @@ impl Battle {
             self.elapsed = 0.0;
         }
         if self.motions.is_empty() { self.show_scene(); }
+        self.textures.indexed = true;
         self.textures.begin();
         for (i,unit) in self.units.iter_mut().enumerate() {
             let Some(unit) = unit else { continue };
@@ -267,7 +268,7 @@ impl Battle {
         Ok(())
     }
 
-    pub fn draw(&self, ui: &Ui, skills: &Skills, pets: &Pets) {
+    pub fn draw(&self, ui: &Ui, skills: &Skills, pets: &Pets, daylight: &Daylight) {
         clear_background(Color::from_rgba(17,30,43,255));
         let side = self.me/10;
         let mut sprites = Vec::new();
@@ -298,7 +299,7 @@ impl Battle {
                 sprites.push(sprite);
             } else { draw_circle(pos.x,pos.y-22.0,14.0,if hit { RED } else { color }); }
         }
-        draw_sprites(&Camera::default(),viewport(),sprites);
+        daylight.draw(|| draw_sprites(&Camera::default(),viewport(),sprites));
         let target = self.target.and_then(|i| self.units[i].as_ref()).map(|u|
             format!("{}  Lv.{}   HP {}/{}   MP {}",u.name,u.level,u.hp,u.max_hp,u.mp)).unwrap_or_default();
         let _text = ui.text_layer();

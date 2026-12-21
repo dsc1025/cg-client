@@ -211,10 +211,11 @@ impl Renderer {
         }
 
         if self.show_stats && !self.stats.is_empty() {
-            draw_rectangle(8.0, 8.0, self.panel_width, 112.0, BLACK);
-            crate::ui::aligned_text(&self.stats, 20.0, 34.0, 20.0, SKYBLUE);
+            let y = if scenes.in_world() { 71.0 } else { 8.0 };
+            draw_rectangle(8.0, y, self.panel_width, 112.0, BLACK);
+            crate::ui::aligned_text(&self.stats, 20.0, y+26.0, 20.0, SKYBLUE);
             for (i, line) in self.memory.iter().enumerate() {
-                crate::ui::aligned_text(line, 20.0, 59.0 + i as f32 * 23.0, 18.0, WHITE);
+                crate::ui::aligned_text(line, 20.0, y+51.0 + i as f32 * 23.0, 18.0, WHITE);
             }
         }
     }

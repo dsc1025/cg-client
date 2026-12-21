@@ -6,7 +6,7 @@ mod roles;
 use macroquad::{prelude::*, miniquad::window};
 use cg_core::resources::Resources;
 use crate::{audio::Audio, input::FrameInput, network::{Connection, integer, number}, ui::{clicked, Edit, Ui}};
-use super::{assets::Effects, desktop::Desktop, messages::Messages, world::{Battle, Online}};
+use super::{assets::Effects, desktop::Desktop, messages::Messages, world::{Battle, Daylight, Online}};
 
 use roles::Role;
 
@@ -76,6 +76,7 @@ pub struct Login {
     last_clock: f64,
     entered_at: f64,
     player: Option<i32>,
+    daylight: Option<Box<Daylight>>,
     world: Option<Online>,
     map_revision: usize,
     messages: Messages,
@@ -93,7 +94,7 @@ impl Login {
             registration: Default::default(),
             reconnect: false, resume_role: None,
             deadline: 0.0, ping: 0.0, pong: 0.0, player: None, world: None,
-            map_revision: 0,
+            map_revision: 0, daylight: None,
             last_clock: 0.0, entered_at: 0.0,
             messages: Messages::default(),
             desktop: Desktop::new(),
@@ -219,6 +220,7 @@ impl Login {
                 self.world = None;
                 resources.select_world_palette(0);
                 self.player = None;
+                self.daylight = None;
                 self.messages = Messages::default();
                 self.desktop = Desktop::new();
                 self.battle = Battle::default();
@@ -338,7 +340,14 @@ impl Login {
                 self.last_clock = self.entered_at;
                 self.wait(State::Loading, "正在加载地图");
             }
-            "PudO" => self.player = integer(code),
+            "PudO" => {
+                self.player = integer(code);
+                let mut fields = text.split_whitespace();
+                let time = fields.next().and_then(integer).ok_or("缺少服务器时间")?;
+                let offset = fields.nth(1).and_then(integer).ok_or("缺少游戏时间偏移")?;
+                if self.daylight.is_none() { self.daylight = Some(Box::new(Daylight::new(resources)?)); }
+                if let Some(daylight) = &mut self.daylight { daylight.sync(time, offset, resources); }
+            }
             "Ilz" => {
                 if integer(code).is_none() || self.desktop.album.receive(text, resources).is_none() {
                     log::warn!("Invalid album packet");
@@ -403,7 +412,8 @@ impl Login {
             }
             _ => if let Some(world) = &mut self.world {
                 if op == "QBt" { self.battle.returned(); }
-                world.packet(op, rest, resources, connection)?;
+                let daylight = self.daylight.as_deref_mut().ok_or("缺少游戏时间")?;
+                world.packet(op, rest, resources, connection, daylight)?;
             },
         }
         Ok(())
@@ -512,6 +522,7 @@ impl Login {
                 Err(_) => return Err("网络连接已关闭".into()),
             }
         }
+        if let Some(daylight) = &mut self.daylight { daylight.update(resources); }
         step.next("heartbeat");
         let connection = self.connection.as_ref().ok_or("连接已关闭")?;
         if self.saving() {
@@ -674,6 +685,7 @@ impl Login {
             self.desktop = Desktop::new();
             self.battle = Battle::default();
             self.player = None;
+            self.daylight = None;
             self.state = State::Form;
             self.registration.query(&self.server);
             self.creation = Default::default();
@@ -698,16 +710,16 @@ impl Login {
     }
 
     pub fn draw(&self, ui: &Ui, resources: &Resources, audio: &Audio) {
-        if let Some(world) = &self.world {
+        if let (Some(world), Some(daylight)) = (&self.world, &self.daylight) {
             if self.battle.active && self.state == State::Playing {
-                self.battle.draw(ui,&self.desktop.skills,&self.desktop.pets);
+                self.battle.draw(ui,&self.desktop.skills,&self.desktop.pets,daylight);
                 return;
             }
             let themed = self.desktop.themed(ui);
             let ui = &themed;
             let name = self.roles.get(self.selected).map_or("", |role| role.name.as_str());
             world.draw(ui, resources, &self.messages, name, self.desktop.status.map_titles(), self.desktop.show_names(),
-                self.desktop.pets.follower().map(|(_,name)| name));
+                self.desktop.pets.follower().map(|(_,name)| name),daylight);
             if !self.messages.modal() && self.state == State::Playing {
                 self.desktop.draw(ui,audio,resources);
             }

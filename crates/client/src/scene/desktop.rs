@@ -260,7 +260,7 @@ impl Desktop {
                 }
                 if input.left.pressed || input.right.pressed || input.wheel.1 != 0.0 { return true; }
             }
-            if hit.is_none() && screen_width() >= 680.0 && Rect::new(screen_width()-190.0,8.0,182.0,55.0).contains(input.position.into()) && !key(KeyCode::Escape) {
+            if hit.is_none() && Status::hud_rect().is_some_and(|p| p.contains(input.position.into())) && !key(KeyCode::Escape) {
                 if input.left.pressed { self.toggle(Panel::Status); }
                 return true;
             }

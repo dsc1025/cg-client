@@ -38,6 +38,7 @@ impl MapLoad {
             if missing.is_empty() { return false; }
             self.started = Some(Instant::now());
             let mut reader = resources.graphic_reader();
+            let indexed = textures.indexed;
             let selected = match resources.animation_palette(0) {
                 Ok(palette) => palette,
                 Err(_) => return false,
@@ -69,7 +70,8 @@ impl MapLoad {
                         bytes = 0;
                     }
                     let start = Instant::now();
-                    let result = graphic.animation_rgba(reader.palette.as_deref(), selected.as_deref());
+                    let palette = if indexed { Some(&cg_core::resources::Palette::INDEXED) } else { reader.palette.as_deref() };
+                    let result = graphic.animation_rgba(palette, selected.as_deref());
                     decode += start.elapsed();
                     drop(graphic);
                     let Ok(rgba) = result else { decode_errors += 1; continue };

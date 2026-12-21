@@ -86,6 +86,7 @@ pub struct Cell {
     pub flags: u16,
     pub exit: bool,
     pub walkable: bool,
+    base_walkable: bool,
 }
 
 pub struct Map {
@@ -275,6 +276,7 @@ impl Resources {
             changed |= (old.ground, old.object, old.flags) != (cell.ground, cell.object, cell.flags);
             map.cells[offset] = cell;
         }
+        map.update_passage(origin.x, origin.y, origin.x + width as i32, origin.y + (n / width) as i32);
         Ok(changed)
     }
 }
@@ -314,9 +316,11 @@ impl MapFile {
                 return Err(io::Error::other("Invalid CUT data"));
             }
         }
-        Ok(timed(&mut stats.cells, || build(self.id, width, height, tiles, cuts, &mut stats.picture_lookups, |i| (
+        let mut map = timed(&mut stats.cells, || build(self.id, width, height, tiles, cuts, &mut stats.picture_lookups, |i| (
             word(data, 20 + i * 2), word(data, 20 + (i + n) * 2), word(data, 20 + (i + 2 * n) * 2),
-        ))))
+        )));
+        map.update_passage(0, 0, map.width, map.height);
+        Ok(map)
     }
 }
 
@@ -359,7 +363,7 @@ fn build(id: u32, width: u32, height: u32, tiles: &TileIndex, cuts: Option<Vec<u
                 1 => ground != 0 && ground_passage == 1,
                 _ => false,
             });
-            cells.push(Cell { ground, object, flags: flag, exit, walkable });
+            cells.push(Cell { ground, object, flags: flag, exit, walkable, base_walkable: walkable });
         }
         Map { id, width: width as i32, height: height as i32, cells, pictures, margin, cuts }
 }
@@ -386,6 +390,45 @@ fn picture(tiles: &TileIndex, cuts: Option<&[u8]>, id: u16, object: bool) -> Opt
 }
 
 impl Map {
+    fn update_passage(&mut self, left: i32, top: i32, right: i32, bottom: i32) {
+        if self.cuts.is_some() { return; }
+        let mut dx = 0;
+        let mut dy = 0;
+        for (&(_, object), pic) in &self.pictures {
+            if object && matches!(pic.passage, 0 | 2) {
+                dx = dx.max(i32::from(pic.footprint.0) - 1);
+                dy = dy.max(i32::from(pic.footprint.1) - 1);
+            }
+        }
+        if dx == 0 && dy == 0 { return; }
+        let right = (right + dx).min(self.width);
+        let top = (top - dy).max(0);
+        for y in top..bottom {
+            let row = y * self.width;
+            for cell in &mut self.cells[(row + left) as usize..(row + right) as usize] {
+                cell.walkable = cell.base_walkable;
+            }
+        }
+        // Include anchors outside the updated region and apply forced passage last.
+        for passage in [0, 2] {
+            for y in top..(bottom + dy).min(self.height) {
+                for x in (left - dx).max(0)..right {
+                    let id = self.cells[(y * self.width + x) as usize].object;
+                    if id == 0 { continue; }
+                    let Some(pic) = self.pictures.get(&(id, true)) else { continue };
+                    if pic.passage != passage || (passage == 0 && pic.footprint == (1, 1)) { continue; }
+                    let end = (x + i32::from(pic.footprint.0)).min(right);
+                    for ty in (y + 1 - i32::from(pic.footprint.1)).max(top)..=y.min(bottom - 1) {
+                        for tx in x.max(left)..end {
+                            let cell = &mut self.cells[(ty * self.width + tx) as usize];
+                            cell.walkable = passage == 2 && cell.flags & 0xff00 == 0xc000;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn storage_bytes(&self) -> usize {
         self.cells.capacity() * size_of::<Cell>()
             + self.pictures.capacity() * size_of::<((u16, bool), Picture)>()

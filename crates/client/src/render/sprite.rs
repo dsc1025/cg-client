@@ -31,46 +31,32 @@ impl Sprite<'_> {
 
     fn sort_layer(&self) -> Layer {
         match self.layer {
-            Layer::Scenery(..) => Layer::Object,
+            Layer::Scenery(..) => Layer::Scenery(1, 1),
             layer => layer,
         }
     }
 }
 
 fn order_objects(objects: &mut [(Sprite<'_>, Vec2, Vec2)]) {
-    let mut edges = Vec::new();
-    for (i,(object,origin,size)) in objects.iter().enumerate() {
-        if !matches!(object.layer, Layer::Scenery(..)) { continue; }
-        for (j,(other,pos,extent)) in objects.iter().enumerate() {
-            if other.layer != Layer::Object || pos.x >= origin.x + size.x || origin.x >= pos.x + extent.x
-                || pos.y >= origin.y + size.y || origin.y >= pos.y + extent.y { continue; }
-            let depth = object.depth_at(other.position.x);
-            if depth <= other.position.y { edges.push((i,j)); }
-            else { edges.push((j,i)); }
+    let split = objects.partition_point(|(s, ..)| s.layer == Layer::Object);
+    if split == 0 || split == objects.len() { return; }
+    let mut actors = split;
+    let mut scenery = objects.len();
+    let mut destination = vec![0; objects.len()];
+    for to in (0..objects.len()).rev() {
+        let take_actor = actors > 0 && (scenery == split || {
+            let actor = &objects[actors - 1].0;
+            let object = &objects[scenery - 1].0;
+            actor.position.y >= object.depth_at(actor.position.x)
+        });
+        if take_actor {
+            actors -= 1;
+            destination[actors] = to;
+        } else {
+            scenery -= 1;
+            destination[scenery] = to;
         }
     }
-    if !edges.iter().any(|&(a,b)| a > b) { return; }
-    let mut after = vec![Vec::new();objects.len()];
-    let mut incoming = vec![0usize;objects.len()];
-    for (a,b) in edges {
-        after[a].push(b);
-        incoming[b] += 1;
-    }
-    let mut ready = std::collections::BinaryHeap::new();
-    for (i,&count) in incoming.iter().enumerate() {
-        if count == 0 { ready.push(std::cmp::Reverse(i)); }
-    }
-    let mut order = Vec::with_capacity(objects.len());
-    while let Some(std::cmp::Reverse(i)) = ready.pop() {
-        order.push(i);
-        for &j in &after[i] {
-            incoming[j] -= 1;
-            if incoming[j] == 0 { ready.push(std::cmp::Reverse(j)); }
-        }
-    }
-    if order.len() != objects.len() { return; }
-    let mut destination = vec![0;objects.len()];
-    for (to,from) in order.into_iter().enumerate() { destination[from] = to; }
     for i in 0..objects.len() {
         while destination[i] != i {
             let j = destination[i];
@@ -99,6 +85,9 @@ pub fn draw_sprites<'a>(
     }
     visible.sort_by(|(a, ..), (b, ..)| {
         a.sort_layer().cmp(&b.sort_layer()).then_with(|| a.position.y.total_cmp(&b.position.y))
+            .then_with(|| if matches!(a.layer, Layer::Scenery(..)) {
+                a.position.x.total_cmp(&b.position.x)
+            } else { std::cmp::Ordering::Equal })
     });
     let first = visible.partition_point(|(s, ..)| s.sort_layer() < Layer::Object);
     order_objects(&mut visible[first..]);

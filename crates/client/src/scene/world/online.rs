@@ -269,7 +269,7 @@ impl Online {
     pub fn player_image(&self) -> u32 { self.actor.as_ref().map_or(0,|a| a.animation.id) }
 
     pub fn gear_preview(&mut self, resources: &mut Resources) -> Option<GearPreview> {
-        GearPreview::load(self.actor.as_ref()?,&mut self.level.textures,resources)
+        GearPreview::load(self.actor.as_ref()?,&mut Textures::default(),resources)
     }
 
     pub(in crate::scene) fn map_bytes(&self) -> (usize, usize) {
@@ -292,11 +292,12 @@ impl Online {
         let pos = Tile { x, y };
         let mut camera = Camera::default();
         camera.focus(pos.center());
-        let level = Level {
+        let mut level = Level {
             map, walker: Some(Walker::new(pos)), camera, follow: true, hover: pos,
             visible: Vec::new(), textures: Textures::default(), loading: Some(MapLoad::default()),
             streaming: None,
         };
+        level.textures.indexed = true;
         let track = u16::try_from(music).unwrap_or(0);
         let world = Self {
             bgm: if track > 0 { track } else { audio.config.world_bgm },
@@ -384,17 +385,20 @@ impl Online {
         Ok(())
     }
 
-    pub fn packet(&mut self, op: &str, rest: &str, resources: &mut Resources, connection: &Connection) -> Result<(), String> {
+    pub fn packet(&mut self, op: &str, rest: &str, resources: &mut Resources, connection: &Connection,
+                  daylight: &mut Daylight) -> Result<(), String> {
         match op {
             "bJg" => {
-                let [palette, _duration] = numbers(rest)?;
-                if resources.select_world_palette(palette) {
-                    self.level.textures = Textures::default();
-                    self.level.streaming = None;
-                    if self.level.loading.is_some() { self.level.loading = Some(MapLoad::default()); }
-                }
+                let [palette, duration] = numbers(rest)?;
+                daylight.change(palette, duration, resources);
             }
-            "TeD" => self.name = rest.replace("\\z", "|").replace("\\c", ",").replace("\\y", "\\"),
+            "TeD" => {
+                let decoded = rest.replace("\\z", "|").replace("\\c", ",").replace("\\y", "\\");
+                let mut fields = decoded.split('|');
+                self.name = fields.next().unwrap_or_default().to_owned();
+                let fixed = fields.next().and_then(|s| s.trim().parse::<i32>().ok()).filter(|&id| id >= 0);
+                daylight.map(fixed, resources);
+            }
             "aBS" => self.region(rest, resources)?,
             "jmb" if self.warp.is_none() => {
                 let [group, floor, x, y, right, bottom, ground, object, flags] = numbers(rest)?;
@@ -986,9 +990,9 @@ impl Online {
     }
 
     pub fn draw(&self, ui: &Ui, resources: &Resources, messages: &Messages, player_name: &str,
-                titles: (&str,&str), show_names: bool, pet_name: Option<&str>) {
+                titles: (&str,&str), show_names: bool, pet_name: Option<&str>, daylight: &Daylight) {
         clear_background(Color::from_rgba(20, 26, 36, 255));
-        self.level.draw(self.actor.as_ref(), false, resources, Some(self));
+        daylight.draw(|| self.level.draw(self.actor.as_ref(), false, resources, Some(self)));
         let view = self.level.aligned_view();
         let above = |p: ScreenPoint, height: f32| p.y - height * self.level.camera.zoom() - 6.0;
         let names = ui.text_layer();
@@ -1060,10 +1064,21 @@ impl Online {
             }
         }
         drop(names);
-        let width = ui.width(&self.name, 22) + 30.0;
         let panel = Color::from_rgba(10, 16, 24, 190);
-        draw_rectangle((screen_width()-width)*0.5, 8.0, width, 32.0, panel);
-        ui.center(&self.name, 32.0, 22, WHITE);
+        let (hour, minute, phase) = daylight.clock();
+        let period = ["白天", "黄昏", "夜晚", "清晨"][phase as usize];
+        ui.formatted(format_args!("{hour:02}:{minute:02}  {period}"), |time| {
+            let time_x = screen_width() - 20.0 - ui.width(time, 20);
+            let mut name = self.name.as_str();
+            let left = if screen_width() >= 420.0 { 210.0 } else { 20.0 };
+            while !name.is_empty() && time_x - 18.0 - ui.width(name, 22) < left {
+                name = &name[..name.char_indices().next_back().unwrap().0];
+            }
+            let x = if name.is_empty() { time_x } else { time_x - 18.0 - ui.width(name, 22) };
+            draw_rectangle(x-12.0, 8.0, screen_width()-x+4.0, 32.0, panel);
+            ui.label(name, x, 32.0, 22, WHITE);
+            ui.label(time, time_x, 31.0, 20, GOLD);
+        });
         draw_rectangle(0.0, screen_height()-38.0, screen_width(), 38.0, panel);
         if !messages.modal() {
             ui.center(&self.message, screen_height()-56.0, 18, GOLD);

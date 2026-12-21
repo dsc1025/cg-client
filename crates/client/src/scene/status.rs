@@ -265,10 +265,14 @@ impl Status {
         !self.open || key(KeyCode::Escape) || p.contains(input.position.into())
     }
 
+    pub(super) fn hud_rect() -> Option<Rect> {
+        (screen_width() >= 420.0).then(|| Rect::new(8.0,8.0,182.0,55.0))
+    }
+
     pub(super) fn hud(&self, ui: &Ui) {
-        if screen_width() < 680.0 { return; }
+        let Some(p) = Self::hud_rect() else { return };
         for (i,(label,color)) in [("HP",MAROON),("MP",BLUE)].into_iter().enumerate() {
-            self.meter(ui,Rect::new(screen_width()-190.0,8.0+i as f32*29.0,182.0,26.0),i*2,label,color);
+            self.meter(ui,Rect::new(p.x,p.y+i as f32*29.0,p.w,26.0),i*2,label,color);
         }
     }
 

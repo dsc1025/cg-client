@@ -10,6 +10,8 @@ use crate::input::FrameInput;
 use crate::render::sprite::{Layer, Sprite, draw_sprites};
 
 mod online;
+mod daylight;
+pub(super) use daylight::Daylight;
 mod map_cache;
 mod minimap;
 pub(in crate::scene) use minimap::MiniMap;
@@ -203,7 +205,6 @@ impl Level {
                     }
                     if outside > 0.0 { continue; }
                     let layer = if !object || pic.ground { Layer::Ground }
-                        else if pic.footprint == (1,1) { Layer::Object }
                         else { Layer::Scenery(pic.footprint.0,pic.footprint.1) };
                     if object && matches!(self.map.id, 1000 | 30149) && online::STONE_PLAQUES.iter().any(|p| p.0 == id) {
                         self.textures.prepare_entity(pic.key, 0, resources);

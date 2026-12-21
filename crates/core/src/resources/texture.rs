@@ -23,6 +23,19 @@ impl Bitmap<'_> {
 pub struct Palette([[u8; 4]; 256]);
 
 impl Palette {
+    // Alpha 1 marks a world palette index. Embedded RGBA colors keep alpha 0 or 255.
+    pub const INDEXED: Self = {
+        let mut colors = [[0; 4]; 256];
+        let mut i = 1;
+        while i < 256 {
+            colors[i] = [i as u8, 0, 0, 1];
+            i += 1;
+        }
+        Self(colors)
+    };
+
+    pub fn colors(&self) -> &[[u8; 4]; 256] { &self.0 }
+
     pub(super) fn load(path: &Path) -> io::Result<Self> {
         let mut bytes = [0; 224 * 3];
         File::open(path)?.read_exact(&mut bytes)?;
