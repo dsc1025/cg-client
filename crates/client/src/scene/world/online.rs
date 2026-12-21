@@ -1067,17 +1067,12 @@ impl Online {
         let panel = Color::from_rgba(10, 16, 24, 190);
         let (hour, minute, phase) = daylight.clock();
         let period = ["白天", "黄昏", "夜晚", "清晨"][phase as usize];
-        let x = screen_width()-190.0;
-        for y in [8.0,37.0] {
-            draw_rectangle(x,y,182.0,26.0,Color::from_rgba(8,15,24,255));
-        }
-        ui.label_fmt(format_args!("时间   {hour:02}:{minute:02}  {period}"),x+9.0,28.0,18,WHITE);
-        let mut name = self.name.as_str();
-        let available = 164.0-ui.width("地图   ",18);
-        while !name.is_empty() && ui.width(name,18) > available {
-            name = &name[..name.char_indices().next_back().unwrap().0];
-        }
-        ui.label_fmt(format_args!("地图   {name}"),x+9.0,57.0,18,WHITE);
+        ui.formatted(format_args!("{}  {hour:02}:{minute:02} {period}",self.name), |text| {
+            let width = (ui.width(text,18)+18.0).max(182.0);
+            let x = screen_width()-width-8.0;
+            draw_rectangle(x,8.0,width,26.0,Color::from_rgba(8,15,24,255));
+            ui.label(text,x+9.0,28.0,18,WHITE);
+        });
         draw_rectangle(0.0, screen_height()-38.0, screen_width(), 38.0, panel);
         if !messages.modal() {
             ui.center(&self.message, screen_height()-56.0, 18, GOLD);

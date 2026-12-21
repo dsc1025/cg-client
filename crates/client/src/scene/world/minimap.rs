@@ -171,11 +171,11 @@ impl MiniMap {
         self.sample_zoom = self.zoom;
     }
 
-    fn button() -> Rect { Rect::new((screen_width()-136.0).max(0.0),70.0,128.0,30.0) }
+    fn button() -> Rect { Rect::new((screen_width()-80.0).max(0.0),37.0,72.0,26.0) }
 
     fn bounds(&self) -> Rect {
         let width = W as f32+16.0;
-        let mut p = self.frame.place(Rect::new((screen_width()-width-8.0).max(0.0),70.0,width,H as f32+52.0));
+        let mut p = self.frame.place(Rect::new((screen_width()-width-8.0).max(0.0),37.0,width,H as f32+52.0));
         p.y = p.y.min((screen_height()-p.h-38.0).max(0.0));
         p
     }
@@ -241,7 +241,7 @@ impl MiniMap {
 
     pub fn draw(&self, ui: &Ui, walker: &Walker) {
         if !self.open {
-            ui.button_sized(Self::button(),"地图   M",false,16);
+            ui.button_sized(Self::button(),"地图",false,18);
             return;
         }
         let p = self.bounds();
