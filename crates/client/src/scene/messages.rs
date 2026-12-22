@@ -22,6 +22,8 @@ struct Dialog {
     body: String,
     sequence: i32,
     object: i32,
+    serial: u64,
+    reply_to: u64,
     buttons: Vec<(i32, String)>,
     options: Vec<String>,
     back_option: Option<usize>,
@@ -31,7 +33,7 @@ struct Dialog {
 }
 
 impl Dialog {
-    fn parse(rest: &str, name: impl FnOnce(i32) -> String, pending: Option<Selection>,
+    fn parse(rest: &str, name: impl FnOnce(i32) -> String, pending: &mut Option<Selection>,
              gold: Option<i32>, has_pet: bool) -> Option<Self> {
         let mut fields = rest.splitn(5, ' ');
         let kind = integer(fields.next()?)?;
@@ -39,6 +41,15 @@ impl Dialog {
         let sequence = integer(fields.next()?)?;
         let object = integer(fields.next()?)?;
         let mut body = fields.next()?.replace("\\n", "\n").replace('\r', "");
+        let (serial, reply_to) = if matches!(sequence, 333..=335) {
+            if !matches!((kind, sequence), (5,333) | (6,335) | (7,334)) { return None; }
+            let (serial, rest) = body.split_once('|')?;
+            let (parent, text) = rest.split_once('|')?;
+            let ids = (serial.parse::<u64>().ok()?, parent.parse::<u64>().ok()?);
+            if ids.0 == 0 || ids.1 >= ids.0 { return None; }
+            body = text.to_owned();
+            ids
+        } else { (0, 0) };
         let mut title = name(object);
         let mut buttons = Vec::new();
         let mut options = Vec::new();
@@ -103,7 +114,7 @@ impl Dialog {
             if back_option.is_some() { buttons.push((0,"返回".into())); }
             body = prompt;
         } else if matches!(kind, 24..=26 | 42..=44) {
-            let parsed = Shop::parse(kind, object, &body, pending, gold, has_pet, &mut title)?;
+            let parsed = Shop::parse(kind, object, &body, pending.take(), gold, has_pet, &mut title)?;
             body = parsed.prompt.clone();
             options = parsed.labels();
             if !parsed.catalog() { buttons.push((2, "返回".into())); }
@@ -126,7 +137,7 @@ impl Dialog {
             body = "该专用窗口尚未接入。".into();
             if matches!(sequence, 334 | 335) { buttons.push((2, "返回".into())); }
         }
-        Some(Self { trade, shop, frame: WindowFrame::default(), title, body, sequence, object, buttons, options, back_option, page: 0, scroll: 0, just_opened: true })
+        Some(Self { trade, shop, frame: WindowFrame::default(), title, body, sequence, object, serial, reply_to, buttons, options, back_option, page: 0, scroll: 0, just_opened: true })
     }
 
     fn panel(&self) -> Rect {
@@ -289,8 +300,17 @@ impl Dialog {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TradeWait { Result, Refresh, List(i32), Menu }
+
+const TRADE_TIMEOUT: f64 = 5.0;
+
 #[derive(Default)]
 pub struct Messages {
+    trade_wait: Option<TradeWait>,
+    trade_deadline: f64,
+    last_shop_serial: u64,
+    closed_shop: Option<(i32, u64)>,
     pending_shop: Option<Selection>,
     dialog: Option<Dialog>,
     history: VecDeque<(String, Color)>,
@@ -315,7 +335,7 @@ impl Messages {
 
     pub fn change_map(&mut self) {
         self.pending_shop = None;
-        self.dialog = None;
+        self.close_trade();
         self.focus(false);
     }
 
@@ -326,11 +346,68 @@ impl Messages {
         window::set_ime_enabled(active);
     }
 
-    pub fn open(&mut self, rest: &str, name: impl FnOnce(i32) -> String, gold: Option<i32>, has_pet: bool) {
-        if let Some(dialog) = Dialog::parse(rest, name, self.pending_shop.take(), gold, has_pet) {
-            self.focus(false);
-            self.dialog = Some(dialog);
+    fn close_trade(&mut self) {
+        if matches!(self.trade_wait.take(), Some(TradeWait::Result)) {
+            self.closed_shop = self.dialog.as_ref().map(|d| (d.object, d.serial));
         }
+        self.dialog = None;
+    }
+
+    fn expire_trade(&mut self) -> bool {
+        if self.trade_wait.is_none() || get_time() < self.trade_deadline { return false; }
+        let message = if matches!(self.trade_wait, Some(TradeWait::Result)) {
+            "交易结果未确认，请核对金币和背包后再与商人交互。"
+        } else {
+            "商店列表加载超时，请重新与商人交互。"
+        };
+        self.close_trade();
+        self.system(message);
+        true
+    }
+
+    pub fn open(&mut self, rest: &str, name: impl FnOnce(i32) -> String, gold: Option<i32>, has_pet: bool) -> bool {
+        self.expire_trade();
+        let Some(mut dialog) = Dialog::parse(rest, name, &mut self.pending_shop, gold, has_pet) else { return false };
+        if dialog.serial != 0 {
+            if self.closed_shop == Some((dialog.object, dialog.reply_to)) {
+                self.closed_shop = None;
+                if !rest.trim_end().ends_with("|refresh") { self.system(dialog.body.trim()); }
+                return false;
+            }
+            if dialog.serial <= self.last_shop_serial { return false; }
+            let refresh = dialog.sequence == 333 && rest.trim_end().ends_with("|refresh");
+            if dialog.reply_to == 0 {
+                if dialog.sequence != 333 || refresh || self.trade_wait.is_some() { return false; }
+            } else {
+                let Some(old) = self.dialog.as_mut() else { return false };
+                if old.object != dialog.object || old.serial != dialog.reply_to { return false; }
+                match (self.trade_wait, dialog.sequence) {
+                    (Some(TradeWait::Result), 333) if refresh => {
+                        old.serial = dialog.serial;
+                        self.last_shop_serial = dialog.serial;
+                        self.trade_wait = Some(TradeWait::Refresh);
+                        self.trade_deadline = get_time()+TRADE_TIMEOUT;
+                        return false;
+                    }
+                    (Some(TradeWait::Result | TradeWait::Menu), 333) if !refresh => {}
+                    (Some(TradeWait::List(seq)), received) if seq == received && dialog.trade.is_some() => {
+                        if old.sequence == received {
+                            dialog.frame.position = old.frame.position;
+                            dialog.page = old.page.min(dialog.options.len().saturating_sub(1)/dialog.capacity());
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            self.last_shop_serial = dialog.serial;
+        } else if self.trade_wait.is_some() {
+            self.close_trade();
+        }
+        self.pending_shop = None;
+        self.trade_wait = None;
+        self.focus(false);
+        self.dialog = Some(dialog);
+        true
     }
 
     pub fn receive(&mut self, rest: &str) {
@@ -365,7 +442,24 @@ impl Messages {
     pub fn update(&mut self, input: &FrameInput, tile: Tile, exit: bool, connection: &Connection,
                   resources: &mut cg_core::resources::Resources) -> bool {
         let key = |k| input.keys_pressed.contains(&k);
+        if self.expire_trade() { return true; }
         if let Some(dialog) = &mut self.dialog {
+            if let Some(wait) = &mut self.trade_wait {
+                if key(KeyCode::Escape) || clicked(input, WindowFrame::close(dialog.panel(),1.0)) {
+                    self.close_trade();
+                } else if matches!(wait, TradeWait::Refresh) {
+                    let choice = if dialog.sequence == 335 { 1 } else { 2 };
+                    let line = format!("xD {} {} {} {} 0 {} {choice}", number(tile.x), number(tile.y),
+                        number(333), number(dialog.object), dialog.serial);
+                    if let Err(error) = connection.send(line) {
+                        self.close_trade();
+                        self.system(&error);
+                    } else {
+                        *wait = TradeWait::List(dialog.sequence);
+                    }
+                }
+                return true;
+            }
             let action = dialog.update(input);
             if let (Some(grid), Some(trade)) = (dialog.grid(), &mut dialog.trade) {
                 trade.prepare(resources,dialog.page*grid.capacity,grid.capacity);
@@ -381,12 +475,29 @@ impl Messages {
                 if button >= 0 {
                     let mut line = format!("xD {} {} {} {} {}", number(tile.x), number(tile.y),
                         number(dialog.sequence), number(dialog.object), number(button));
+                    if dialog.serial != 0 { line.push_str(&format!(" {}", dialog.serial)); }
                     if let Some(reply) = trade {
                         line.push_str(&format!(" {reply}"));
                     } else if let Some(shop) = &dialog.shop {
                         if button == 0 { line.push_str(&format!(" {}",shop.index(option))); }
                     } else if option != 0 { line.push_str(&format!(" {option}")); }
                     if let Err(error) = connection.send(line) { self.error = error; return true; }
+                    if dialog.trade.is_some() && button == 2 {
+                        self.trade_wait = Some(TradeWait::Menu);
+                        self.trade_deadline = get_time()+TRADE_TIMEOUT;
+                        return true;
+                    }
+                    if dialog.sequence == 333 && button == 0 && matches!(option, 1 | 2) {
+                        self.trade_wait = Some(TradeWait::List(if option == 1 { 335 } else { 334 }));
+                        self.trade_deadline = get_time()+TRADE_TIMEOUT;
+                        return true;
+                    }
+                    if let Some(trade) = dialog.trade.as_mut().filter(|_| button == 0) {
+                        trade.clear_selection();
+                        self.trade_wait = Some(TradeWait::Result);
+                        self.trade_deadline = get_time()+TRADE_TIMEOUT;
+                        return true;
+                    }
                     if let Some(shop) = dialog.shop.take() { self.pending_shop = shop.next(button, option); }
                 }
                 self.dialog = None;

@@ -396,8 +396,9 @@ impl Login {
                 }
             }
             "BZ" => if let Some(world) = &mut self.world {
-                self.desktop.close_all();
-                world.open_dialog(rest, &mut self.messages, self.desktop.status.gold(), self.desktop.pets.has_pet());
+                if world.open_dialog(rest, &mut self.messages, self.desktop.status.gold(), self.desktop.pets.has_pet()) {
+                    self.desktop.close_all();
+                }
             },
             "GmNM" if matches!(self.state, State::Loading | State::Playing) => {
                 if self.world.is_none() { resources.select_world_palette(0); }

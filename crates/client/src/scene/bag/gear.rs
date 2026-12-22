@@ -252,12 +252,15 @@ impl Bag {
         let s = p.scale;
         let font = |n| p.font_size(n);
         let stage = p.rect(90.0,CONTENT_TOP+72.0,102.0,134.0);
-        draw_ellipse(stage.x+stage.w*0.5,stage.y+stage.h,39.0*s,8.0*s,0.0,Color::new(0.0,0.0,0.0,0.4));
-        if let Some(model) = &g.preview { model.draw_in(stage); }
+        let feet = vec2(stage.x+stage.w*0.5,stage.y+stage.h);
+        draw_ellipse(feet.x,feet.y,39.0*s,8.0*s,0.0,Color::new(0.0,0.0,0.0,0.4));
+        if let Some(model) = &g.preview {
+            if pet { model.draw_in(stage); } else { model.draw_player(feet,s); }
+        }
         let hover = if ui.interactive { g.hit(p,mouse_position()) } else { None };
         for (i,&(label,_,_)) in g.slots().iter().enumerate() {
             let r = g.cell(p,i);
-            draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(8,15,24,215));
+            draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(8,15,24,if pet { 215 } else { 255 }));
             draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*s,if g.selected == Some(i) { GOLD } else if g.selected.is_none() && hover == Some(i) { SKYBLUE } else { DARKGRAY });
             if let Some(item) = self.equipped(g.owner,i) { self.draw_item(ui,item,r,p); }
             else { ui.label(label,r.x+(r.w-ui.width(label,font(16)))*0.5,r.y+39.0*s,font(16),LIGHTGRAY); }

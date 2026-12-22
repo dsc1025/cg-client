@@ -35,6 +35,7 @@ pub(super) struct RolePreview {
 pub(super) struct GearPreview {
     texture: Texture2D,
     flags: u16,
+    anchor: Vec2,
 }
 
 impl GearPreview {
@@ -44,8 +45,8 @@ impl GearPreview {
             .or_else(|| clips.iter().find(|c| c.action == 0))?;
         if clip.frames.is_empty() { return None; }
         textures.prepare_actor(actor.pack,clip,0,resources);
-        let frame = textures.actor_image(actor.pack,clip,0)?;
-        Some(Self { texture: frame.texture.clone(), flags: clip.flags })
+        let frame = textures.actor(actor.pack,clip,0,WorldPoint { x:0.0, y:0.0 })?;
+        Some(Self { texture: frame.texture.clone(), flags: clip.flags, anchor: frame.anchor })
     }
 
     pub fn pet(resources: &mut Resources, image: u32) -> Option<Self> {
@@ -56,8 +57,17 @@ impl GearPreview {
     pub fn draw_in(&self, rect: Rect) {
         let size = self.texture.size();
         let fit = size*(rect.w/size.x).min(rect.h/size.y).min(1.6);
-        draw_texture_ex(&self.texture,rect.x+(rect.w-fit.x)*0.5,rect.y+rect.h-fit.y,WHITE,
-            DrawTextureParams { dest_size: Some(fit), flip_x: self.flags & 1 != 0,
+        self.draw_at(vec2(rect.x+(rect.w-fit.x)*0.5,rect.y+rect.h-fit.y),fit);
+    }
+
+    pub fn draw_player(&self, feet: Vec2, scale: f32) {
+        let size = self.texture.size()*(1.6*scale);
+        self.draw_at(feet-self.anchor*size,size);
+    }
+
+    fn draw_at(&self, pos: Vec2, size: Vec2) {
+        draw_texture_ex(&self.texture,pos.x,pos.y,WHITE,
+            DrawTextureParams { dest_size: Some(size), flip_x: self.flags & 1 != 0,
                 flip_y: self.flags & 2 != 0, ..Default::default() });
     }
 }

@@ -1,5 +1,6 @@
 .DS_Store
 .vscode
+AGENTS.md
 agents.md
 logs
 target
