@@ -24,6 +24,7 @@ pub(super) struct Trade {
     rows: Vec<Item>,
     icons: Textures,
     selected: Option<usize>,
+    choosing_quantity: bool,
     hover_start: std::cell::Cell<Option<(usize,f64)>>,
 }
 
@@ -49,32 +50,33 @@ impl Grid {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Action { Buy, Sell }
+const QUANTITIES: [(usize,&str); 2] = [(1,"购买x1"), (20,"购买x20")];
 
 pub(super) struct Menu {
     cell: Rect,
-    bounds: Rect,
-    actions: &'static [Action],
+    button: Rect,
+    dropdown: Option<Rect>,
+    choose: bool,
 }
 
 impl Menu {
-    fn row(&self, i: usize) -> Rect {
-        Rect::new(self.bounds.x,self.bounds.y+i as f32*36.0,self.bounds.w,34.0)
+    fn row(bounds: Rect, i: usize) -> Rect {
+        Rect::new(bounds.x,bounds.y+i as f32*26.0,bounds.w,26.0)
     }
 
     pub(super) fn click(&self, position: Vec2) -> Option<(i32,usize)> {
-        self.actions.iter().enumerate().find_map(|(i,action)| {
-            if !self.row(i).contains(position) { return None; }
-            match action {
-                Action::Buy | Action::Sell => Some((1,0)),
+        if let Some(bounds) = self.dropdown {
+            for (i,(quantity,_)) in QUANTITIES.iter().enumerate() {
+                if Self::row(bounds,i).contains(position) { return Some((1,*quantity)); }
             }
-        })
+        }
+        self.button.contains(position).then_some((1,if self.choose { 0 } else { 1 }))
     }
 }
 
 impl Trade {
     pub(super) fn tooltip(&self, ui: &Ui, index: usize, price: &str) {
+        if self.choosing_quantity { return; }
         let item = &self.rows[index];
         ui.flush_text();
         ui.item_tooltip(&item.name,price,&item.detail);
@@ -156,7 +158,8 @@ impl Trade {
             let price = row[if buying { 2 } else { 3 }].parse::<i32>().ok().filter(|&p| p >= 0);
             let (key, count, limit, unit, detail) = if buying {
                 let usable = if row[4] == "0" { "当前角色无法使用或装备\n" } else { "" };
-                (index, 0, 1, 1, format!("{usable}{}",decode(row[3])))
+                let limit = if matches!(row[5], "20" | "40") { 20 } else { 1 };
+                (index, 0, limit, 1, format!("{usable}{}",decode(row[3])))
             } else {
                 let slot = row[4].parse::<usize>().ok()?;
                 if !(8..28).contains(&slot) { return None; }
@@ -173,7 +176,7 @@ impl Trade {
         if rows.is_empty() {
             prompt.push_str(if buying { "暂无商品。" } else { "暂无可出售的物品。" });
         }
-        Some(Self { prompt, buying, gold, rows, icons: Textures::default(), selected: None, hover_start: Default::default() })
+        Some(Self { prompt, buying, gold, rows, icons: Textures::default(), selected: None, choosing_quantity: false, hover_start: Default::default() })
     }
 
     pub(super) fn labels(&self) -> Vec<String> {
@@ -186,11 +189,17 @@ impl Trade {
         }).collect()
     }
 
-    pub(super) fn reply(&self) -> Option<String> {
+    fn total(&self, quantity: usize) -> Option<i32> {
         let item = self.rows.get(self.selected?)?;
-        let price = item.price?;
-        if item.limit < 1 || (self.buying && self.gold.is_some_and(|g| g < price)) { return None; }
-        Some(format!("{}|1",item.key))
+        if quantity != 1 && !(self.buying && quantity == 20 && item.limit == 20) { return None; }
+        let total = item.price?.checked_mul(quantity as i32)?;
+        if self.buying && self.gold.is_some_and(|g| g < total) { return None; }
+        Some(total)
+    }
+
+    pub(super) fn reply(&self, quantity: usize) -> Option<String> {
+        self.total(quantity)?;
+        Some(format!("{}|{quantity}",self.rows.get(self.selected?)?.key))
     }
 
     pub(super) fn blocked_reason(&self) -> &'static str {
@@ -199,48 +208,64 @@ impl Trade {
         else { "购买失败：该商品不可购买。" }
     }
 
-    pub(super) fn receipt(&self, serial: u64) -> Option<super::operations::Receipt> {
+    pub(super) fn receipt(&self, serial: u64, quantity: usize) -> Option<super::operations::Receipt> {
         let item = self.rows.get(self.selected?)?;
         Some(super::operations::Receipt {
             serial, name: item.name.clone(), buying: self.buying,
-            count: item.unit, price: item.price?, icon: item.icon,
+            count: item.unit.checked_mul(quantity as i32)?, price: self.total(quantity)?, icon: item.icon,
             item_seen: None, gold_seen: false, confirmed: false, expires: get_time()+super::TRADE_TIMEOUT,
         })
     }
 
-    pub(super) fn clear_selection(&mut self) -> bool { self.selected.take().is_some() }
+    pub(super) fn clear_selection(&mut self) -> bool {
+        self.choosing_quantity = false;
+        self.selected.take().is_some()
+    }
 
     pub(super) fn menu(&self, grid: Grid, start: usize) -> Option<Menu> {
-        let i = self.selected?.checked_sub(start)?;
+        let index = self.selected?;
+        let i = index.checked_sub(start)?;
         if i >= grid.capacity { return None; }
         let cell = grid.cell(i);
-        let actions: &'static [Action] = if self.buying { &[Action::Buy] } else { &[Action::Sell] };
-        let h = actions.len() as f32*36.0-2.0;
-        let bounds = Rect::new(cell.x+4.0,cell.y+cell.h-h-4.0,cell.w-8.0,h);
-        Some(Menu { cell, bounds, actions })
+        let button = Rect::new(cell.x+4.0,cell.y+cell.h-38.0,cell.w-8.0,34.0);
+        let choose = self.buying && self.rows[index].limit == 20 && self.total(1).is_some();
+        let dropdown = (choose && self.choosing_quantity).then(|| {
+            let h = QUANTITIES.len() as f32*26.0;
+            Rect::new(button.x,button.y-h-3.0,button.w,h)
+        });
+        Some(Menu { cell, button, dropdown, choose })
     }
 
     pub(super) fn draw_menu(&self, ui: &Ui, menu: Menu) {
         let cell = menu.cell;
         ui.flush_text();
         draw_rectangle_lines(cell.x,cell.y,cell.w,cell.h,3.0,GOLD);
-        for (i,action) in menu.actions.iter().enumerate() {
-            let row = menu.row(i);
-            let enabled = self.reply().is_some();
-            let color = if enabled && ui.interactive && row.contains(mouse_position().into()) {
-                Color::from_rgba(43,84,118,255)
-            } else {
-                Color::from_rgba(15,27,39,255)
-            };
-            draw_rectangle(row.x,row.y,row.w,row.h,color);
-            draw_rectangle_lines(row.x,row.y,row.w,row.h,2.0,SKYBLUE);
-            let label = match action {
-                Action::Buy if self.rows[self.selected.unwrap()].price.is_none() => "不可购买",
-                Action::Buy if !enabled => "金币不足",
-                Action::Buy => "购买",
-                Action::Sell => "出售 1 组",
-            };
-            ui.label(label,row.x+(row.w-ui.width(label,16))*0.5,row.y+row.h*0.5+16.0/3.0,16,if enabled { WHITE } else { GRAY });
+        let row = menu.button;
+        let enabled = self.total(1).is_some();
+        let mouse = mouse_position().into();
+        let background = Color::from_rgba(15,27,39,255);
+        let hover = Color::from_rgba(43,84,118,255);
+        let color = if enabled && ui.interactive && row.contains(mouse) { hover } else { background };
+        draw_rectangle(row.x,row.y,row.w,row.h,color);
+        draw_rectangle_lines(row.x,row.y,row.w,row.h,2.0,SKYBLUE);
+        let label = if !self.buying { "出售 1 组" }
+            else if self.rows[self.selected.unwrap()].price.is_none() { "不可购买" }
+            else if !enabled { "金币不足" }
+            else { "购买" };
+        ui.label(label,row.x+(row.w-ui.width(label,16))*0.5,row.y+row.h*0.5+16.0/3.0,16,if enabled { WHITE } else { GRAY });
+        if let Some(r) = menu.dropdown {
+            ui.flush_text();
+            draw_rectangle(r.x,r.y,r.w,r.h,background);
+            for (i,&(quantity,label)) in QUANTITIES.iter().enumerate() {
+                let row = Menu::row(r,i);
+                let enabled = self.total(quantity).is_some();
+                if enabled && ui.interactive && row.contains(mouse) {
+                    draw_rectangle(row.x,row.y,row.w,row.h,hover);
+                }
+                let color = if enabled { WHITE } else { GRAY };
+                ui.label(label,row.x+8.0,row.y+row.h*0.5+16.0/3.0,16,color);
+            }
+            draw_rectangle_lines(r.x,r.y,r.w,r.h,2.0,SKYBLUE);
         }
     }
 }
@@ -262,6 +287,11 @@ impl Dialog {
 
     pub(super) fn trade_local(&mut self, button: i32, option: usize) -> bool {
         let Some(trade) = &mut self.trade else { return false };
+        if button == 1 && option == 0 {
+            trade.choosing_quantity = !trade.choosing_quantity;
+            return true;
+        }
+        trade.choosing_quantity = false;
         if button != 0 { return false; }
         let index = option-1;
         trade.selected = (trade.selected != Some(index)).then_some(index);

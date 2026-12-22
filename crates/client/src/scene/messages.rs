@@ -481,7 +481,7 @@ impl Messages {
                 if dialog.trade_local(button, option) { return true; }
                 let trade = if button == 1 && dialog.trade.is_some() {
                     let Some(trade) = dialog.trade.as_mut() else { return true };
-                    let Some(reply) = trade.reply() else {
+                    let Some(reply) = trade.reply(option) else {
                         let reason = trade.blocked_reason();
                         trade.clear_selection();
                         self.push(reason.to_owned(),ORANGE);
@@ -511,7 +511,7 @@ impl Messages {
                         return true;
                     }
                     if let Some(trade) = dialog.trade.as_mut().filter(|_| button == 0) {
-                        if let Some(r) = trade.receipt(dialog.serial) { self.ops.receipts.push(r); }
+                        if let Some(r) = trade.receipt(dialog.serial, option) { self.ops.receipts.push(r); }
                         trade.clear_selection();
                         self.trade_wait = Some(TradeWait::Result);
                         self.trade_deadline = get_time()+TRADE_TIMEOUT;
