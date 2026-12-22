@@ -211,7 +211,7 @@ impl Renderer {
         }
 
         if self.show_stats && !self.stats.is_empty() {
-            let y = if scenes.in_world() { 71.0 } else { 8.0 };
+            let y = 8.0;
             draw_rectangle(8.0, y, self.panel_width, 112.0, BLACK);
             crate::ui::aligned_text(&self.stats, 20.0, y+26.0, 20.0, SKYBLUE);
             for (i, line) in self.memory.iter().enumerate() {

@@ -143,10 +143,6 @@ impl SceneManager {
         self.quit_after_save && matches!(self.current, Scene::Servers)
     }
 
-    pub(crate) fn in_world(&self) -> bool {
-        matches!(&self.current, Scene::Login(form) if form.in_world())
-    }
-
     pub fn modal(&self) -> bool {
         self.transition.active() || matches!(self.current, Scene::Servers) ||
             matches!(&self.current, Scene::Login(form) if form.modal() || form.in_world())

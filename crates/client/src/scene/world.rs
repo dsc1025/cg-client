@@ -7,7 +7,7 @@ use macroquad::prelude::*;
 use super::assets::{Effects, Key, MapLoad, Textures};
 use super::centered_text;
 use crate::input::FrameInput;
-use crate::render::sprite::{Layer, Sprite, draw_sprites};
+use crate::render::sprite::{Layer, MapSprite, MapSprites, Sprite, draw_sprites};
 
 mod online;
 mod daylight;
@@ -127,6 +127,9 @@ struct Level {
     follow: bool,
     hover: Tile,
     visible: Vec<(Tile, Picture, Layer)>,
+    prepared_view: Option<[f32; 5]>,
+    map_keys: Vec<Key>,
+    sprites: std::cell::RefCell<MapSprites>,
     textures: Textures,
     loading: Option<MapLoad>,
     streaming: Option<(MapLoad, Vec<Key>)>,
@@ -166,18 +169,32 @@ impl Level {
         Self {
             map, walker: spawn.map(Walker::new), camera,
             follow: true, hover: center, visible: Vec::new(), textures: Textures::default(), loading: None,
-            streaming: None,
+            streaming: None, prepared_view: None, map_keys: Vec::new(), sprites: Default::default(),
         }
     }
 
     fn prepare(&mut self, resources: &mut Resources, actor: Option<&Actor>) {
         self.textures.begin();
-        self.visible.clear();
         let view = viewport();
         let center = self.camera.unproject(view, self.aligned_view());
         let zoom = self.camera.zoom();
+        let signature = [center.x, center.y, view.x, view.y, zoom];
+        if self.prepared_view != Some(signature) || !self.map_keys.iter().all(|&key| self.textures.icon_cached(key)) {
+            let cacheable = self.loading.is_none() && self.streaming.is_none();
+            self.prepare_map(resources, center, vec2(view.x, view.y) / zoom);
+            self.prepared_view = (cacheable && self.streaming.is_none()).then_some(signature);
+        }
+        if let Some(actor) = actor {
+            let clip = &actor.animation.clips[actor.clip];
+            self.textures.prepare_actor(actor.pack, clip, actor.player.index, resources);
+        }
+    }
+
+    fn prepare_map(&mut self, resources: &mut Resources, center: WorldPoint, half: Vec2) {
+        self.sprites.get_mut().invalidate();
+        self.visible.clear();
+        self.map_keys.clear();
         let mut missing = Vec::new();
-        let half = vec2(view.x, view.y) / zoom;
         let span_x = half.x + self.map.margin.0;
         let span_y = half.y + self.map.margin.1;
         let radius = (span_x / TILE_WIDTH + span_y / TILE_HEIGHT).ceil() as i32 + 1;
@@ -200,6 +217,7 @@ impl Level {
                     if outside > 64.0 { continue; }
                     // Cropped tiles can reference a much larger source image.
                     let stream = self.loading.is_none() && (pic.crop.is_some() || MapLoad::large(pic.size));
+                    if stream || outside <= 0.0 { self.map_keys.push(pic.key); }
                     if stream && !self.textures.icon_cached(pic.key) && self.streaming.is_none() {
                         missing.push(pic.key);
                     }
@@ -231,10 +249,10 @@ impl Level {
                 for (_, pic, _) in &self.visible { self.textures.prepare(pic.key, resources); }
             }
         }
-        if let Some(actor) = actor {
-            let clip = &actor.animation.clips[actor.clip];
-            self.textures.prepare_actor(actor.pack, clip, actor.player.index, resources);
-        }
+        self.map_keys.dedup();
+        self.visible.sort_by_key(|(tile, _, layer)| {
+            (*layer != Layer::Ground, tile.y - tile.x, tile.x + tile.y)
+        });
     }
 
     fn control(&mut self, input: &FrameInput, dt: f32, message: &mut String, ground_input: bool) {
@@ -273,7 +291,7 @@ impl Level {
     fn draw(&self, actor: Option<&Actor>, collision: bool, resources: &Resources, online: Option<&Online>) {
         let view = self.aligned_view();
         let plaque = online.and_then(Online::hovered_plaque);
-        let sprites = self.visible.iter().filter_map(|&(tile, ref pic, layer)| {
+        let tiles = self.visible.iter().enumerate().filter_map(|(i, &(tile, ref pic, layer))| {
             let image = self.textures.get(pic.key)?;
             let mut sprite = image.sprite(tile.center(), layer);
             if let Some([x, y, w, h]) = pic.crop {
@@ -281,27 +299,29 @@ impl Level {
                 sprite.size = vec2(w as f32, h as f32);
                 sprite.anchor = -vec2(pic.offset.0 as f32, pic.offset.1 as f32) / sprite.size;
             }
-            if layer != Layer::Ground {
-                if let Some(walker) = &self.walker {
-                    let pos = walker.position();
+            Some((i, sprite))
+        });
+        let position = self.walker.as_ref().map(|w| w.position());
+        let tint = |sprite: &MapSprite| {
+            if sprite.layer == Layer::Ground && !collision { return WHITE; }
+            let (tile, pic, layer) = &self.visible[sprite.index];
+            let mut color = WHITE;
+            if *layer != Layer::Ground {
+                if let Some(pos) = position {
                     let left = sprite.position.x + pic.offset.0 as f32;
                     let top = sprite.position.y + pic.offset.1 as f32;
-                    if sprite.depth_at(pos.x) > pos.y && (left..left + sprite.size.x).contains(&pos.x)
+                    if layer.depth_at(sprite.position, pos.x) > pos.y && (left..left + sprite.size.x).contains(&pos.x)
                         && (top..top + sprite.size.y).contains(&(pos.y - 24.0))
                     {
-                        sprite.tint.a = 0.45;
+                        color.a = 0.45;
                     }
                 }
-            } else if collision {
-                if let Some(cell) = self.map.cell(tile) {
-                    sprite.tint = if cell.exit { GOLD } else if cell.walkable { GREEN } else { RED };
-                }
+                if plaque == Some(*tile) { color = Color::new(1.0, 1.0, 0.72, color.a); }
+            } else if let Some(cell) = self.map.cell(*tile) {
+                color = if cell.exit { GOLD } else if cell.walkable { GREEN } else { RED };
             }
-            if plaque == Some(tile) && layer != Layer::Ground {
-                sprite.tint = Color::new(1.0, 1.0, 0.72, sprite.tint.a);
-            }
-            Some(sprite)
-        });
+            color
+        };
         let mut player = None;
         let mut marker = None;
         if let Some(walker) = &self.walker {
@@ -315,7 +335,8 @@ impl Level {
                 marker = Some(self.camera.project(pos, view));
             }
         }
-        draw_sprites(&self.camera, view, sprites.chain(player).chain(online.into_iter().flat_map(Online::sprites)));
+        self.sprites.borrow_mut().draw(&self.camera, view, tiles,
+            player.into_iter().chain(online.into_iter().flat_map(Online::sprites)), tint);
         if let Some(p) = marker { draw_circle(p.x, p.y, 8.0, ORANGE); }
         if let Some(goal) = self.walker.as_ref().and_then(Walker::destination) {
             self.outline(goal, GOLD);

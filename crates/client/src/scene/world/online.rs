@@ -295,7 +295,7 @@ impl Online {
         let mut level = Level {
             map, walker: Some(Walker::new(pos)), camera, follow: true, hover: pos,
             visible: Vec::new(), textures: Textures::default(), loading: Some(MapLoad::default()),
-            streaming: None,
+            streaming: None, prepared_view: None, map_keys: Vec::new(), sprites: Default::default(),
         };
         level.textures.indexed = true;
         let track = u16::try_from(music).unwrap_or(0);
@@ -369,6 +369,7 @@ impl Online {
         }
         step.next("region_apply");
         let changed = resources.apply_region(map, Tile { x, y }, (right-x) as usize, &layers).map_err(|e| e.to_string())?;
+        self.level.prepared_view = None;
         if changed { self.minimap.changed(); }
         if let Some(cache) = &mut self.cache {
             if let Err(e) = cache.store(map, [x,y,right,bottom], changed) {

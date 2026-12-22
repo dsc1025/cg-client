@@ -266,7 +266,7 @@ impl Status {
     }
 
     pub(super) fn hud_rect() -> Option<Rect> {
-        (screen_width() >= 420.0).then(|| Rect::new(8.0,8.0,182.0,55.0))
+        (screen_width() >= 420.0).then(|| Rect::new(screen_width()-150.0-8.0,37.0,150.0,55.0))
     }
 
     pub(super) fn hud(&self, ui: &Ui) {

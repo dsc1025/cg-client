@@ -181,7 +181,8 @@ impl MiniMap {
 
     fn bounds(&self) -> Rect {
         let width = W as f32+2.0*PADDING;
-        let mut p = self.frame.place(Rect::new((screen_width()-width-8.0).max(0.0),37.0,width,H as f32+CONTENT_TOP+PADDING));
+        let top = super::super::status::Status::hud_rect().map_or(37.0, |r| r.y+r.h+3.0);
+        let mut p = self.frame.place(Rect::new((screen_width()-width-8.0).max(0.0),top,width,H as f32+CONTENT_TOP+PADDING));
         p.y = p.y.min((screen_height()-p.h-38.0).max(0.0));
         p
     }
