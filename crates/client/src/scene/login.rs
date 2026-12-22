@@ -377,6 +377,11 @@ impl Login {
                 let tile = self.world.as_ref().filter(|_| !self.battle.active).and_then(|world| world.stationary_tile());
                 self.desktop.bag.use_on_self(connection,tile);
             }
+            "HKSync" => {
+                if self.desktop.bag.sync_shortcuts(rest,resources).is_none() {
+                    log::warn!("Invalid shortcut packet");
+                }
+            }
             "rU" | "vWpn" | "iKe" => {
                 if matches!(op,"rU" | "vWpn") { self.desktop.skills.inventory_changed(); }
                 if self.desktop.bag.receive(op, rest, resources).is_none() {

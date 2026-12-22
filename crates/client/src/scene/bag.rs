@@ -92,6 +92,12 @@ struct Split {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DropZone { Bag, Gear, Pet, Quick, Ground, Blocked }
 
+#[derive(Clone, Copy)]
+struct Shortcut {
+    id: i32,
+    icon: Option<Key>,
+}
+
 #[derive(Default)]
 pub struct Bag {
     pub(super) frame: WindowFrame,
@@ -106,7 +112,9 @@ pub struct Bag {
     pub open: bool,
     selected: Option<usize>,
     menu_open: bool,
-    shortcuts: [Option<usize>; 3],
+    shortcuts: [Option<Shortcut>; 3],
+    shortcut_pending: [bool; 3],
+    shortcut_hint: Option<(String,f64)>,
     drag: Option<(usize, Vec2, bool, usize)>,
     drop_zone: Option<DropZone>,
     split: Option<Split>,
@@ -276,13 +284,6 @@ impl Bag {
                         self.reset_selection();
                         self.notice = "格位已更新，请重新选择数量".into();
                     } else if self.selected == Some(slot) { self.reset_selection(); }
-                    let same = self.slots[slot].as_ref().zip(item.as_ref())
-                        .is_some_and(|(a,b)| a.id == b.id && a.name == b.name);
-                    if !same {
-                        for key in &mut self.shortcuts {
-                            if *key == Some(slot) { *key = None; }
-                        }
-                    }
                     self.slots[slot] = item;
                 }
             }
@@ -302,10 +303,6 @@ impl Bag {
                     self.reset_selection();
                     self.notice = "格位已更新，请重新选择数量".into();
                 } else if self.selected.is_some_and(|s| s == a || s == b) { self.reset_selection(); }
-                for key in &mut self.shortcuts {
-                    if *key == Some(a) { *key = (b >= FIRST).then_some(b); }
-                    else if *key == Some(b) { *key = (a >= FIRST).then_some(a); }
-                }
             }
             _ => return None,
         }
@@ -324,27 +321,100 @@ impl Bag {
         (0..3).find(|&i| screen_width() >= 850.0 && Self::quick(i).contains(pos.into()))
     }
 
+    pub(super) fn sync_shortcuts(&mut self, text: &str, resources: &mut Resources) -> Option<()> {
+        let mut fields = text.split_whitespace();
+        let mut values = [0;8];
+        for value in &mut values { *value = integer(fields.next()?)?; }
+        let [slot,status,..] = values;
+        if fields.next().is_some() || !(-1..=2).contains(&slot) || !(0..=3).contains(&status)
+            || values[2..].iter().any(|&v| v < -1) { return None; }
+        for (binding,pair) in self.shortcuts.iter_mut().zip(values[2..].chunks_exact(2)) {
+            *binding = if pair[0] < 0 { None } else {
+                let icon = u32::try_from(pair[1]).ok()
+                    .and_then(|id| resources.picture_by_serial(id).ok().flatten()).map(|pic| pic.key);
+                Some(Shortcut { id: pair[0], icon })
+            };
+        }
+        self.icons_dirty = true;
+        if slot >= 0 { self.shortcut_pending[slot as usize] = false; }
+        else { self.shortcut_pending.fill(false); }
+        let message = match status {
+            1 => "快捷栏设置无效，请检查背包物品",
+            2 => "快捷栏保存繁忙，请稍后重试",
+            3 => "快捷栏保存失败，请重试",
+            _ => return Some(()),
+        };
+        self.shortcut_hint = Some((message.into(),get_time()));
+        Some(())
+    }
+
+    fn set_shortcut(&mut self, i: usize, from: Option<usize>, connection: &Connection) {
+        if self.shortcut_pending[i] { return; }
+        let (slot,id) = match from {
+            Some(slot) => {
+                let Some(item) = &self.slots[slot] else { return };
+                (slot as i32,item.id)
+            }
+            None => (-1,-1),
+        };
+        match connection.send(format!("HKSet {} {} {}",number(i as i32),number(slot),number(id))) {
+            Ok(()) => self.shortcut_pending[i] = true,
+            Err(e) => self.shortcut_hint = Some((e,get_time())),
+        }
+    }
+
+    fn quick_item(&self, i: usize) -> Option<(usize,&Item)> {
+        let id = self.shortcuts[i]?.id;
+        self.slots.iter().enumerate().skip(FIRST)
+            .filter_map(|(slot,item)| Some((slot,item.as_ref()?)))
+            .filter(|(_,item)| item.id == id)
+            .min_by_key(|(slot,item)| (self.primary_action(*slot).is_none(),item.count))
+    }
+
     pub(super) fn quick_input(&mut self, i: usize, clear: bool, connection: &Connection, tile: Option<Tile>) {
-        if clear { self.shortcuts[i] = None; return; }
+        if self.shortcut_pending[i] { return; }
+        if clear { self.set_shortcut(i,None,connection); return; }
         if self.targeting.is_some() { return; }
-        let Some(slot) = self.shortcuts[i] else { return };
+        let Some((slot,item)) = self.quick_item(i) else { return };
+        if item.equipment().is_some() && self.slots.iter().flatten().filter(|v| v.id == item.id).nth(1).is_some() {
+            self.shortcut_hint = Some(("有多件同款装备，请从背包选择".into(),get_time()));
+            return;
+        }
         self.reset_selection();
         if let Some(action) = self.primary_action(slot) {
             self.selected = Some(slot);
             self.run_action(action,slot,connection,tile);
-        } else { self.notice = "当前道具无法使用或装备".into(); }
+        } else { self.shortcut_hint = Some(("当前道具无法使用或装备".into(),get_time())); }
     }
 
     pub(super) fn draw_quick(&self, ui: &Ui) {
+        if let Some((message,time)) = &self.shortcut_hint {
+            if get_time()-*time < 3.0 {
+                ui.label(message,screen_width()-ui.width(message,16)-12.0,screen_height()-44.0,16,GOLD);
+            }
+        }
         if screen_width() < 850.0 { return; }
-        for (i,slot) in self.shortcuts.iter().enumerate() {
-            let item = slot.and_then(|j| self.slots[j].as_ref());
+        for (i,binding) in self.shortcuts.iter().enumerate() {
+            let item = self.quick_item(i).map(|(_,item)| item);
             let r = Self::quick(i);
             ui.button_sized(r,"",item.is_some(),17);
             let key = ["F1","F2","F3"][i];
-            ui.label(key,r.x+(r.w-ui.width(key,12))*0.5,r.y+12.0,12,GOLD);
-            let label = item.map_or("+",Item::short_name);
-            ui.label(label,r.x+(r.w-ui.width(label,16))*0.5,r.y+29.0,16,WHITE);
+            ui.label(key,r.x+2.0,r.y+12.0,12,GOLD);
+            let tint = if self.shortcut_pending[i] || (binding.is_some() && item.is_none()) { GRAY } else { WHITE };
+            let icon = item.and_then(|v| v.icon).or_else(|| binding.and_then(|v| v.icon));
+            if let Some(icon) = icon.and_then(|k| self.icons.get(k)) {
+                let size = icon.texture.size();
+                let fit = size*(28.0/size.x.max(size.y)).min(1.0);
+                draw_texture_ex(&icon.texture,r.x+30.0-fit.x*0.5,r.y+17.0-fit.y*0.5,tint,
+                    DrawTextureParams { dest_size: Some(fit), ..Default::default() });
+                if let Some(stack) = item.filter(|v| v.stackable) {
+                    let count = stack.count.to_string();
+                    ui.label(&count,r.x+2.0,r.y+31.0,12,tint);
+                }
+            } else {
+                let label = item.map_or(if binding.is_some() { "?" } else { "+" },Item::short_name);
+                ui.label(label,r.x+(r.w-ui.width(label,16))*0.5,r.y+29.0,16,tint);
+            }
         }
     }
 
@@ -429,8 +499,9 @@ impl Bag {
             let priority = visible_pet.into_iter().flatten()
                 .chain(backpack.iter().filter(|_| self.open))
                 .chain(equipped.iter().filter(|_| self.gear.open));
-            for key in priority.chain(backpack).chain(equipped).chain(self.pet_slots.iter().flatten())
-                .flatten().filter_map(|item| item.icon) {
+            let items = priority.chain(backpack).chain(equipped).chain(self.pet_slots.iter().flatten())
+                .flatten().filter_map(|item| item.icon);
+            for key in self.shortcuts.iter().flatten().filter_map(|s| s.icon).chain(items) {
                 if !self.icons.icon_cached(key) && !self.icon_queue.contains(&key) {
                     self.icon_queue.push(key);
                 }
@@ -716,7 +787,7 @@ impl Bag {
                 } else { self.reset_selection(); }
             }
             DropZone::Quick => {
-                if let Some(i) = Self::quick_hit(input.position) { self.shortcuts[i] = Some(from); }
+                if let Some(i) = Self::quick_hit(input.position) { self.set_shortcut(i,Some(from),connection); }
                 self.reset_selection();
             }
             DropZone::Ground => self.drop_item(connection,tile,from),
@@ -819,7 +890,6 @@ impl Bag {
                 }
                 let (label,color) = match action {
                     ItemAction::Use => ("使用",GOLD),
-                    ItemAction::Equip(to) if self.slots[to].is_some() => ("替换",GOLD),
                     ItemAction::Equip(_) => ("装备",GOLD),
                     ItemAction::Drop if self.slots[slot].as_ref().is_some_and(|item| item.flags & 0x20 != 0) =>
                         ("丢弃（销毁）",ORANGE),
@@ -890,7 +960,7 @@ impl Bag {
                 };
                 ui.label(label,mouse.x-ui.width(label,font(18))*0.5,mouse.y-18.0*s,font(18),color);
             } else if slot >= FIRST && self.drop_zone == Some(DropZone::Ground) {
-                let label = if item.flags & 0x20 != 0 { "松开丢弃（销毁）" } else { "松开丢弃" };
+                let label = if item.flags & 0x20 != 0 { "丢弃（销毁）" } else { "丢弃" };
                 let x = (mouse.x-ui.width(label,font(18))*0.5).clamp(0.0,(screen_width()-ui.width(label,font(18))).max(0.0));
                 ui.label(label,x,mouse.y-18.0*s,font(18),ORANGE);
             }
