@@ -193,6 +193,21 @@ impl Trade {
         Some(format!("{}|1",item.key))
     }
 
+    pub(super) fn blocked_reason(&self) -> &'static str {
+        if !self.buying { "出售失败：该物品不可出售。" }
+        else if self.selected.and_then(|i| self.rows.get(i)?.price).is_some() { "购买失败：金币不足。" }
+        else { "购买失败：该商品不可购买。" }
+    }
+
+    pub(super) fn receipt(&self, serial: u64) -> Option<super::operations::Receipt> {
+        let item = self.rows.get(self.selected?)?;
+        Some(super::operations::Receipt {
+            serial, name: item.name.clone(), buying: self.buying,
+            count: item.unit, price: item.price?, icon: item.icon,
+            item_seen: None, gold_seen: false, confirmed: false, expires: get_time()+super::TRADE_TIMEOUT,
+        })
+    }
+
     pub(super) fn clear_selection(&mut self) -> bool { self.selected.take().is_some() }
 
     pub(super) fn menu(&self, grid: Grid, start: usize) -> Option<Menu> {

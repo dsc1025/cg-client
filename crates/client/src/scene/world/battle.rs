@@ -32,6 +32,8 @@ pub struct Battle {
     elapsed: f32,
     finished: bool,
     rewards: Vec<String>,
+    settlement: Option<Vec<String>>,
+    escaped: bool,
     notice: String,
 }
 
@@ -84,8 +86,10 @@ impl Battle {
 
     pub fn receive(&mut self, op: &str, text: &str, resources: &Resources) -> Option<()> {
         if op == "Gn" {
-            if !self.active { return Some(()); }
+            if !self.active || self.settlement.is_some() { return Some(()); }
             self.finished = true;
+            let mut rewards = Vec::new();
+            let mut summary = Vec::new();
             let mut parts = text.split(',');
             for i in 0..4 {
                 let Some(row) = parts.next() else { break };
@@ -95,13 +99,27 @@ impl Battle {
                 let up = if f.next()? == "1" { "  升级" } else { "" };
                 let exp = integer(f.next()?)?;
                 let who = if i == 0 { "人物".to_owned() } else { format!("宠物 {}",slot+1) };
-                self.rewards.push(format!("{who}  经验 +{exp}{up}"));
+                rewards.push(format!("{who}  经验 +{exp}{up}"));
+                if exp > 0 { summary.push(format!("{who}经验 +{exp}")); }
             }
+            let mut drops: Vec<(String,usize)> = Vec::new();
             for item in parts.next().unwrap_or("").split('|') {
                 if let Some((_,name)) = item.split_once("\\z") {
-                    self.rewards.push(format!("获得  {}",name.replace("\\yc",",").replace("\\yz","|")));
+                    let name = name.replace("\\yc",",").replace("\\yz","|");
+                    if name.is_empty() { continue; }
+                    rewards.push(format!("获得  {name}"));
+                    if let Some((_,count)) = drops.iter_mut().find(|(n,_)| n == &name) {
+                        *count += 1;
+                    } else { drops.push((name,1)); }
                 }
             }
+            if !drops.is_empty() {
+                let items = drops.into_iter().map(|(name,n)| if n == 1 { name } else { format!("{name} ×{n}") })
+                    .collect::<Vec<_>>().join("、");
+                summary.push(format!("获得{items}"));
+            }
+            self.rewards = rewards;
+            self.settlement = Some(summary);
             return Some(());
         }
         let f: Vec<_> = text.split_terminator('|').collect();
@@ -136,6 +154,9 @@ impl Battle {
             "M" if self.active => {
                 self.accepting = false;
                 self.waiting = false;
+                self.escaped |= f.windows(3).any(|part| part[0] == "ESC"
+                    && part[1].strip_prefix('e').and_then(hex) == Some(self.me as u32)
+                    && part[2].strip_prefix('f').and_then(hex).is_some_and(|code| code != 0));
                 let mut attacker = None;
                 for field in f.iter().skip(1) {
                     if *field == "FF" { attacker = None; }
@@ -216,12 +237,19 @@ impl Battle {
     }
 
     pub fn update(&mut self, input: &FrameInput, connection: &Connection, skills: &Skills,
-                  pets: &Pets, resources: &mut Resources, dt: f32, effects: &mut Effects) -> Result<(),String> {
+                  pets: &Pets, resources: &mut Resources, dt: f32, effects: &mut Effects,
+                  ops: &mut super::super::messages::operations::Operations) -> Result<(),String> {
         self.animate(resources,dt,effects);
         if !self.motions.is_empty() { return Ok(()); }
         if self.finished {
             if clicked(input,button(2)) || input.keys_pressed.contains(&KeyCode::Enter) {
                 connection.send("eL".into())?;
+                let mut text = if self.escaped { "逃跑成功".to_owned() } else { "战斗结束".to_owned() };
+                for part in self.settlement.iter().flatten() {
+                    text.push_str("，");
+                    text.push_str(part);
+                }
+                ops.action(format!("{text}。"),GOLD);
                 *self = Self::default();
             }
             return Ok(());

@@ -46,7 +46,8 @@ pub struct Skills {
     index: usize,
     target: Option<i32>,
     confirm: bool,
-    pending: Option<f64>,
+    pending: Option<(f64,String)>,
+    last_production: Option<(String,f64)>,
     notice: String,
 }
 
@@ -91,6 +92,10 @@ impl Skills {
         self.notice.clear();
     }
 
+    pub(super) fn working(&self) -> bool {
+        self.pending.as_ref().is_some_and(|(time,_)| get_time()-*time <= 15.0)
+    }
+
     pub(super) fn dragging(&self) -> bool { self.drag.is_some() }
 
     pub fn hide(&mut self) {
@@ -121,16 +126,21 @@ impl Skills {
                     };
                     updates.push((slot, skill));
                 }
+                let reordered = updates.len() > 1 && updates.iter().all(|(_,next)| {
+                    next.as_ref().is_none_or(|s| updates.iter().any(|(slot,_)|
+                        self.list.get(slot).is_some_and(|old| old.id == s.id && old.level == s.level)))
+                }) && updates.iter().filter(|(_,s)| s.is_some()).count() ==
+                    updates.iter().filter(|(i,_)| self.list.contains_key(i)).count();
                 for (slot, update) in updates {
                     let old = self.list.remove(&slot);
-                    if self.synced {
+                    if self.synced && !reordered {
                         match (&old,&update) {
-                            (None,Some(s)) => messages.system(&format!("学会了「{}」",s.name)),
-                            (Some(s),None) => messages.system(&format!("已遗忘「{}」",s.name)),
+                            (None,Some(s)) => messages.ops.action(format!("学会了「{}」。",s.name),SKYBLUE),
+                            (Some(s),None) => messages.ops.action(format!("已遗忘「{}」。",s.name),SKYBLUE),
                             (Some(a),Some(b)) if a.id != b.id =>
-                                messages.system(&format!("「{}」已替换为「{}」",a.name,b.name)),
+                                messages.ops.action(format!("「{}」已替换为「{}」。",a.name,b.name),SKYBLUE),
                             (Some(a),Some(b)) if a.level < b.level =>
-                                messages.system(&format!("「{}」升至 Lv.{}",b.name,b.level)),
+                                messages.ops.action(format!("「{}」升至 Lv.{}。",b.name,b.level),GOLD),
                             _ => {}
                         }
                     }
@@ -174,9 +184,33 @@ impl Skills {
                 }
             }
             "JgO" => {
-                let success = integer(text.split_whitespace().next()?)?;
-                self.pending = None;
-                self.notice = if success == 1 { "工作成功" } else { "工作失败" }.into();
+                let mut parts = text.splitn(3,' ');
+                let success = integer(parts.next()?)? == 1;
+                let kind = parts.next().and_then(integer);
+                self.notice = if success { "工作成功" } else { "工作失败" }.into();
+                let mut fields = parts.next().unwrap_or("").split('|');
+                let mut name = String::new();
+                let mut product = None;
+                match kind {
+                    Some(4) => super::bag::append_field(&mut name,fields.nth(7).unwrap_or("")),
+                    Some(1) => product = fields.nth(2).and_then(|s| s.parse().ok()),
+                    _ => {}
+                }
+                if kind == Some(1) {
+                    let now = get_time();
+                    if self.pending.is_none() && self.last_production.as_ref().is_some_and(|(last,at)| {
+                        last == text && now-*at < 1.0
+                    }) && !product.is_some_and(|id| messages.ops.has_new_product(id)) {
+                        return Some(());
+                    }
+                    self.last_production = Some((text.to_owned(),now));
+                }
+                let work = match self.pending.take() {
+                    Some((_,name)) => name,
+                    None if kind == Some(1) => "制作".to_owned(),
+                    None => return Some(()),
+                };
+                messages.ops.work_result(&work,success,product,&name);
             }
             _ => return None,
         }
@@ -200,7 +234,7 @@ impl Skills {
             else { self.hide(); }
             return true;
         }
-        if self.pending.is_some_and(|time| get_time()-time > 15.0) {
+        if self.pending.as_ref().is_some_and(|(time,_)| get_time()-*time > 15.0) {
             self.pending = None;
             self.notice = "未收到工作结果".into();
         }
@@ -261,7 +295,7 @@ impl Skills {
             let request = format!("sM {} {} {}", number(slot), number(self.index as i32), number(self.target.unwrap_or(0)));
             match connection.send(request) {
                 Ok(()) if skill.id == 1009 => self.notice = "已发送骑乘请求".into(),
-                Ok(()) => self.pending = Some(get_time()),
+                Ok(()) => self.pending = Some((get_time(),skill.name.clone())),
                 Err(e) => self.notice = e,
             }
         }

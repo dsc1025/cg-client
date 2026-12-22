@@ -3,6 +3,7 @@ use macroquad::prelude::*;
 
 use super::assets::{Key, Textures};
 use super::pets::Pets;
+use super::messages::operations::Operations;
 pub(super) mod gear;
 use crate::ui::{Edit, WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{PanelLayout, Ui, clicked}};
@@ -33,6 +34,14 @@ struct Item {
 }
 
 impl Item {
+    fn durability(&self) -> Option<(i64,i64)> {
+        let value = self.detail.split_once("$4耐久")?.1.split_whitespace().next()?;
+        let (left,max) = value.split_once('/')?;
+        let left = i64::from(left.parse::<i32>().ok()?);
+        let max = i64::from(max.parse::<i32>().ok()?);
+        (max > 0).then_some((left,max))
+    }
+
     fn is_identified(&self) -> bool { self.flags & 8 != 0 }
 
     fn tooltip(&self, ui: &Ui) {
@@ -144,6 +153,9 @@ pub struct Bag {
     split: Option<Split>,
     targeting: Option<f64>,
     gold_drop: Option<GoldDrop>,
+    sent_gold_drop: Option<(i32,f64)>,
+    sent_drops: [Option<(i32,f64)>; END],
+    sent_gear: [Option<(usize,Option<i32>,f64)>; FIRST],
     notice: String,
 }
 
@@ -234,7 +246,7 @@ impl Bag {
         self.reset_selection();
     }
 
-    pub(super) fn use_on_self(&mut self, connection: &Connection, tile: Option<Tile>) {
+    pub(super) fn use_on_self(&mut self, connection: &Connection, tile: Option<Tile>, ops: &mut Operations) {
         let Some(start) = self.targeting.take() else { return };
         let Some(slot) = self.selected else { return };
         self.reset_selection();
@@ -243,10 +255,47 @@ impl Bag {
         } else if let Some(pos) = tile {
             if let Err(e) = connection.send(format!("iVfo {} {} {} 0",
                 number(pos.x),number(pos.y),number(slot as i32))) { self.notice = e; }
+            else if let Some(item) = &self.slots[slot] { ops.using(slot,item.id); }
         } else { self.notice = "请停下后再使用".into(); }
     }
 
-    pub fn receive(&mut self, op: &str, text: &str, resources: &mut Resources) -> Option<()> {
+    pub(super) fn clear_pending_notices(&mut self) {
+        self.sent_drops.fill(None);
+        self.sent_gear.fill(None);
+        self.sent_gold_drop = None;
+    }
+
+    pub(super) fn confirm_gold_drop(&mut self, old: Option<i32>, new: Option<i32>) -> Option<i32> {
+        let delta = old?.checked_sub(new?)?;
+        if delta <= 0 { return None; }
+        let (amount,at) = self.sent_gold_drop.take()?;
+        (amount == delta && get_time()-at < 5.0).then_some(amount)
+    }
+
+    fn track_gear(&mut self, owner: usize, from: usize, to: usize) {
+        if (from < FIRST) == (to < FIRST) { return; }
+        let expected = self.slots[from.max(to)].as_ref().map(|item| item.id);
+        self.sent_gear[from.min(to)] = Some((owner,expected,get_time()));
+    }
+
+    fn confirm_gear(&mut self, owner: usize, slot: usize, new: Option<(i32,String)>, ops: &mut Operations) {
+        let Some((who,expected,at)) = self.sent_gear[slot] else { return };
+        if who != owner { return; }
+        if new.as_ref().map(|item| item.0) != expected { return; }
+        self.sent_gear[slot] = None;
+        if get_time()-at >= 5.0 { return; }
+        let old = self.equipped(owner,slot);
+        let subject = if owner == 0 { "" } else { "宠物" };
+        let text = match (old,new) {
+            (Some(a),Some(b)) => format!("{subject}将「{}」换成了「{}」。",a.name,b.1),
+            (None,Some(b)) => format!("{subject}装备了「{}」。",b.1),
+            (Some(a),None) => format!("{subject}卸下了「{}」。",a.name),
+            _ => return,
+        };
+        ops.action(text,SKYBLUE);
+    }
+
+    pub(super) fn receive(&mut self, op: &str, text: &str, resources: &mut Resources, mut ops: Option<&mut Operations>, battle: bool) -> Option<()> {
         match op {
             "rU" | "iKe" => {
                 let (pet,text) = if op == "iKe" {
@@ -291,12 +340,42 @@ impl Bag {
                     };
                     changes.push((slot, item));
                 }
+                let track_items = !battle && changes.len() < END-FIRST;
                 for (slot, item) in changes {
                     if pet.is_none() && slot < FIRST { self.menu_open = false; }
+                    if track_items && slot < FIRST && self.sent_gear[slot].is_some() && let Some(ops) = ops.as_deref_mut() {
+                        self.confirm_gear(pet.map_or(0,|i| i+1),slot,item.as_ref().map(|v| (v.id,v.name.clone())),ops);
+                    }
                     let previous = match pet {
                         Some(i) => &self.pet_slots[i][slot],
                         None => &self.slots[slot],
                     };
+                    if slot < FIRST && let Some(ops) = ops.as_deref_mut()
+                        && let (Some(old),Some(new)) = (previous,item.as_ref()) && old.id == new.id
+                        && let (Some((before,limit)),Some((left,max))) = (old.durability(),new.durability())
+                    {
+                        let owner = if pet.is_some() { "宠物装备" } else { "装备" };
+                        if before > 0 && left <= 0 {
+                            ops.action(format!("{owner}「{}」耐久已耗尽。",new.name),RED);
+                        } else if before*10 >= limit && left > 0 && left*10 < max {
+                            ops.action(format!("{owner}「{}」耐久不足 10%（{left}/{max}）。",new.name),ORANGE);
+                        }
+                    }
+                    if track_items && let Some(ops) = ops.as_deref_mut() {
+                        let wire = (pet.is_none() && slot >= FIRST).then_some(slot);
+                        if let (Some(i),Some(old),None) = (wire,previous.as_ref(),item.as_ref()) {
+                            if self.sent_drops[i].take().is_some_and(|(id,at)| id == old.id && get_time()-at < 5.0) {
+                                ops.action(format!("丢弃了{} ×{}。",old.name,old.count),ORANGE);
+                            }
+                        }
+                        let same = previous.as_ref().zip(item.as_ref()).filter(|(a,b)| a.id == b.id);
+                        if let Some((a,b)) = same {
+                            ops.item(wire,b.id,&b.name,b.icon,b.count-a.count);
+                        } else {
+                            if let Some(a) = previous { ops.item(wire,a.id,&a.name,a.icon,-a.count); }
+                            if let Some(b) = &item { ops.item(wire,b.id,&b.name,b.icon,b.count); }
+                        }
+                    }
                     self.icons_dirty |= previous.as_ref().and_then(|v| v.icon) != item.as_ref().and_then(|v| v.icon);
                     if let Some(i) = pet {
                         self.gear_changed(i+1,slot);
@@ -318,6 +397,13 @@ impl Bag {
                 if (a,b) == (-1,-1) { return Some(()); }
                 let (a,b) = (a as usize,b as usize);
                 if a >= END || b >= END { return None; }
+                if !battle && (a < FIRST) != (b < FIRST) && let Some(ops) = ops {
+                    let bag = a.max(b);
+                    let next = self.slots[bag].as_ref().map(|v| (v.id,v.name.clone()));
+                    self.confirm_gear(0,a.min(b),next,ops);
+                }
+                self.sent_drops[a] = None;
+                self.sent_drops[b] = None;
                 self.slots.swap(a,b);
                 if a < FIRST || b < FIRST { self.menu_open = false; }
                 self.icons_dirty |= !self.icon_queue.is_empty();
@@ -572,7 +658,7 @@ impl Bag {
         self.reset_selection();
         if let Err(e) = connection.send(format!("yi {} {} -1",number(from as i32),number(to as i32))) {
             self.notice = e;
-        }
+        } else { self.track_gear(0,from,to); }
     }
 
     pub(super) fn prepare(&mut self, resources: &mut Resources, pet: Option<usize>) {
@@ -680,6 +766,7 @@ impl Bag {
             self.gold_drop = None;
             self.notice = connection.send(format!("woz {} {} {}",number(pos.x),number(pos.y),number(amount)))
                 .err().unwrap_or_default();
+            if self.notice.is_empty() { self.sent_gold_drop = Some((amount,get_time())); }
         } else {
             self.notice = "请站稳后再丢弃金币".into();
         }
@@ -690,6 +777,7 @@ impl Bag {
         if let Some(pos) = tile {
             if let Err(e) = connection.send(format!("QpfE {} {} 0 {}",
                 number(pos.x),number(pos.y),number(slot as i32))) { self.notice = e; }
+            else if let Some(item) = &self.slots[slot] { self.sent_drops[slot] = Some((item.id,get_time())); }
         } else { self.notice = "请站稳后再丢弃".into(); }
     }
 
@@ -768,6 +856,7 @@ impl Bag {
         self.reset_selection();
         self.pet_gear.reset();
         if let Err(e) = connection.send(Self::pet_move_line(owner,from,to)) { self.notice = e; }
+        else { self.track_gear(owner,from,to); }
     }
 
     fn gear_to_bag(&self, from: usize, preferred: Option<usize>, pet: Option<&Pets>) -> Result<usize,&'static str> {

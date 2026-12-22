@@ -220,6 +220,7 @@ impl Bag {
         } else { format!("yi {} {} -1",number(from as i32),number(to as i32)) };
         g.reset();
         if let Err(e) = connection.send(line) { g.notice = e; }
+        else { self.track_gear(owner,from,to); }
     }
 
     pub(in crate::scene) fn gear_tooltip(&self, ui: &Ui, p: &PanelLayout, pet: bool) {

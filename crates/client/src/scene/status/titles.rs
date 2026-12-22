@@ -24,7 +24,7 @@ pub(super) struct Titles {
     selected: Option<i32>,
     edit: Option<Edit>,
     deleting: bool,
-    pending: Option<(Change,f64)>,
+    pending: Option<(Change,f64,bool)>,
     notice: String,
 }
 
@@ -74,16 +74,25 @@ impl Titles {
         Some(())
     }
 
-    pub fn acknowledge(&mut self, mask: i32, player: &Player) {
-        let Some((change,_)) = &self.pending else { return };
+    pub fn acknowledge(&mut self, mask: i32, player: &Player) -> Option<String> {
+        let (change,_,_) = self.pending.as_ref()?;
         let success = match change {
             Change::Custom(name) if mask & 0x40000000 != 0 => player.title == *name,
             Change::Select(slot) if mask & 0x10000000 != 0 => player.basic[27] == Some(*slot),
             Change::Delete(slot) if mask & 0x10000000 != 0 => !self.list.iter().any(|t| t.slot == *slot),
-            _ => return,
+            _ => return None,
         };
-        self.pending = None;
+        let (change,sent,changed) = self.pending.take()?;
         self.notice = if success { "称号已更新" } else { "称号未变更" }.into();
+        if !success || !changed || get_time()-sent > 10.0 { return None; }
+        Some(match change {
+            Change::Custom(name) if name.is_empty() => "已清除自定称号。".into(),
+            Change::Custom(name) => format!("自定称号已改为「{name}」。"),
+            Change::Select(-1) => "已取消特殊称号。".into(),
+            Change::Select(_) => self.active(player).map_or_else(|| "已切换特殊称号。".into(),
+                |name| format!("已使用称号「{name}」。")),
+            Change::Delete(_) => "已删除特殊称号。".into(),
+        })
     }
 
     pub fn active(&self, player: &Player) -> Option<&str> {
@@ -111,7 +120,7 @@ impl Titles {
         self.open = false;
     }
 
-    fn send(&mut self, change: Change, connection: &Connection) {
+    fn send(&mut self, change: Change, connection: &Connection, player: &Player) {
         let line = match &change {
             Change::Custom(name) => format!("ACwB {}",name.replace('\\',"\\\\").replace(' ',"\\S")),
             Change::Select(slot) => format!("zGp {}",number(*slot)),
@@ -120,7 +129,12 @@ impl Titles {
         match connection.send(line) {
             Ok(()) => {
                 self.cancel_edit();
-                self.pending = Some((change,get_time()));
+                let changed = match &change {
+                    Change::Custom(name) => player.title != *name,
+                    Change::Select(slot) => player.basic[27] != Some(*slot),
+                    Change::Delete(_) => true,
+                };
+                self.pending = Some((change,get_time(),changed));
                 self.notice.clear();
             }
             Err(error) => self.notice = error,
@@ -128,7 +142,7 @@ impl Titles {
     }
 
     pub fn update(&mut self, p: Rect, input: &FrameInput, connection: &Connection, player: &Player) {
-        if self.pending.as_ref().is_some_and(|(_,t)| get_time()-*t > 10.0) {
+        if self.pending.as_ref().is_some_and(|(_,t,_)| get_time()-*t > 10.0) {
             self.pending = None;
             self.notice = "未收到称号更新，请核对当前称号".into();
         }
@@ -143,13 +157,13 @@ impl Titles {
                 let name = edit.value.trim().to_owned();
                 if name.len() > 31 || name.contains('|') || name.chars().any(char::is_control) {
                     self.notice = "最多 31 个 UTF-8 字节，不能含竖线或控制符".into();
-                } else { self.send(Change::Custom(name),connection); }
+                } else { self.send(Change::Custom(name),connection,player); }
             }
             return;
         }
         if self.deleting {
             if clicked(input,accept(p)) {
-                if let Some(slot) = self.selected { self.send(Change::Delete(slot),connection); }
+                if let Some(slot) = self.selected { self.send(Change::Delete(slot),connection,player); }
             }
             return;
         }
@@ -163,12 +177,12 @@ impl Titles {
             window::set_ime_enabled(true);
             self.notice.clear();
         } else if clicked(input,action(p,1)) && player.basic[27].is_some_and(|s| s >= 0) {
-            self.send(Change::Select(-1),connection);
+            self.send(Change::Select(-1),connection,player);
         } else if let Some(i) = (0..PAGE).find(|&i| clicked(input,row(p,i))) {
             self.selected = self.list.get(self.page*PAGE+i).map(|t| t.slot);
             self.notice.clear();
         } else if let Some(slot) = self.selected {
-            if clicked(input,action(p,0)) { self.send(Change::Select(slot),connection); }
+            if clicked(input,action(p,0)) { self.send(Change::Select(slot),connection,player); }
             if clicked(input,action(p,2)) {
                 if let Some(title) = self.list.iter().find(|t| t.slot == slot) {
                     self.deleting = true;

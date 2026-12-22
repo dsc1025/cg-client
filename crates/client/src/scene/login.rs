@@ -201,6 +201,7 @@ impl Login {
               effects: &mut Effects) -> Result<(), String> {
         let connection = self.connection.as_ref().ok_or("连接已关闭")?;
         let (op, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let notify = self.state == State::Playing && !self.battle.active && self.world.as_ref().is_some_and(Online::ready);
         let (code, text) = rest.split_once(' ').unwrap_or((rest, ""));
         match op {
             "LOh" => self.pong = get_time(),
@@ -353,9 +354,41 @@ impl Login {
                     log::warn!("Invalid album packet");
                 }
             }
-            "aPc" | "UU" | "jv" | "kg" | "Ov" | "Sc" => self.desktop.status.receive(op, rest, connection),
+            "aPc" | "UU" | "jv" | "kg" | "Ov" | "Sc" => {
+                let (injury,souls) = self.desktop.status.injury_and_souls();
+                let level = self.desktop.status.level();
+                let before = self.desktop.status.balances();
+                self.desktop.status.receive(op, rest, connection, &mut self.messages.ops);
+                if op == "UU" && (notify || self.battle.active) {
+                    let (now,lost) = self.desktop.status.injury_and_souls();
+                    if let (Some(a),Some(b)) = (injury,now) && b > a {
+                        self.messages.ops.action((if a == 0 { "你受伤了。" } else { "伤势加重了。" }).into(),ORANGE);
+                    }
+                    if let (Some(a),Some(b)) = (souls,lost) && b > a {
+                        self.messages.ops.action(format!("失去了 {} 个灵魂。",b-a),ORANGE);
+                    }
+                }
+                if op == "aPc" && self.state == State::Playing {
+                    if self.battle.active && let (Some(a),Some(b)) = (before[2],self.desktop.status.gold()) && b > a {
+                        self.messages.ops.action(format!("获得 {} 金币。",b-a),GOLD);
+                    }
+                    if let (Some(old),Some(new)) = (level,self.desktop.status.level()) {
+                        if new > old { self.messages.ops.action(format!("角色升至 Lv.{new}。"),GOLD); }
+                    }
+                    if notify {
+                        let mut after = self.desktop.status.balances();
+                        if level != self.desktop.status.level() { after[..2].copy_from_slice(&before[..2]); }
+                        if let Some(amount) = self.desktop.bag.confirm_gold_drop(before[2],after[2]) {
+                            self.messages.ops.action(format!("丢弃了 {amount} 金币。"),GOLD);
+                            after[2] = before[2];
+                        }
+                        self.messages.ops.status(before,after);
+                    }
+                }
+            }
             "IsSy" | "AU" | "OBee" => {
-                if self.desktop.pets.receive(op,rest).is_none() { log::warn!("Invalid pet packet {op}"); }
+                let updates = (notify || self.battle.active).then_some(&mut self.messages.ops);
+                if self.desktop.pets.receive(op,rest,updates,self.battle.active).is_none() { log::warn!("Invalid pet packet {op}"); }
                 else if op == "IsSy" { self.desktop.bag.sync_pets(&self.desktop.pets); }
             }
             "LYIm" | "Gn" if self.world.is_some() => {
@@ -375,7 +408,8 @@ impl Login {
             }
             "LY" => {
                 let tile = self.world.as_ref().filter(|_| !self.battle.active).and_then(|world| world.stationary_tile());
-                self.desktop.bag.use_on_self(connection,tile);
+                self.messages.flush_operations(true,false);
+                self.desktop.bag.use_on_self(connection,tile,&mut self.messages.ops);
             }
             "HKSync" => {
                 if self.desktop.bag.sync_shortcuts(rest,resources).is_none() {
@@ -384,18 +418,24 @@ impl Login {
             }
             "rU" | "vWpn" | "iKe" => {
                 if matches!(op,"rU" | "vWpn") { self.desktop.skills.inventory_changed(); }
-                if self.desktop.bag.receive(op, rest, resources).is_none() {
+                let ops = (notify || self.battle.active).then_some(&mut self.messages.ops);
+                if self.desktop.bag.receive(op, rest, resources, ops, self.battle.active).is_none() {
                     log::warn!("Invalid inventory packet {op}");
                 }
             }
             "zdr" => self.messages.receive(rest),
+            "Zd" if notify => self.messages.server_notice(rest),
             "Zd" if self.world.is_some() => self.messages.system(rest),
             "TFCu" if self.world.is_some() => {
                 if let Some(id) = integer(code).and_then(|v| u16::try_from(v).ok()) {
                     effects.trigger(id);
                 }
             }
+            "JJQj" | "bNY" | "gnxd" | "vI" | "ms" | "Cxo" | "NdM" | "We" => {
+                if let Some(player) = self.player { let _ = self.messages.social_packet(op,rest,player); }
+            }
             "BZ" => if let Some(world) = &mut self.world {
+                if let Some(player) = self.player { let _ = self.messages.social_packet(op,rest,player); }
                 if world.open_dialog(rest, &mut self.messages, self.desktop.status.gold(), self.desktop.pets.has_pet()) {
                     self.desktop.close_all();
                 }
@@ -406,6 +446,7 @@ impl Login {
                 self.desktop.close_all();
                 self.battle = Battle::default();
                 self.messages.change_map();
+                self.desktop.bag.clear_pending_notices();
                 if let Some(world) = &mut self.world { world.minimap.save(); }
                 let mut next = Online::new(rest, self.player.ok_or("缺少玩家编号")?, image, resources, audio,
                     connection, &self.server, &self.fields[0].value, self.roles[self.selected].registration)?;
@@ -532,6 +573,7 @@ impl Login {
                 Err(_) => return Err("网络连接已关闭".into()),
             }
         }
+        self.messages.flush_operations(false,self.desktop.skills.working());
         if let Some(daylight) = &mut self.daylight { daylight.update(resources); }
         step.next("heartbeat");
         let connection = self.connection.as_ref().ok_or("连接已关闭")?;
@@ -555,7 +597,7 @@ impl Login {
             }
             if self.battle.active {
                 step.next("battle");
-                self.battle.update(input,connection,&self.desktop.skills,&self.desktop.pets,resources,dt,effects)?;
+                self.battle.update(input,connection,&self.desktop.skills,&self.desktop.pets,resources,dt,effects,&mut self.messages.ops)?;
                 if !self.battle.active { audio.select_scene(world.bgm); }
                 return Ok(());
             }

@@ -21,6 +21,7 @@ struct Pet {
     values: [i32; 26],
     details: [Option<i32>; 19],
     skills: Vec<PetSkill>,
+    skills_synced: bool,
     can_walk: bool,
 }
 
@@ -81,6 +82,7 @@ pub struct Pets {
     rename: Option<Edit>,
     name_sent: Option<(String,f64)>,
     abandoning: bool,
+    abandon_sent: Option<(usize,f64)>,
     detailed: bool,
     show_skills: bool,
     show_gear: bool,
@@ -155,7 +157,8 @@ impl Pets {
             .map_or(&[], |p| p.skills.as_slice())
     }
 
-    pub fn receive(&mut self, op: &str, text: &str) -> Option<()> {
+    pub(super) fn receive(&mut self, op: &str, text: &str,
+                          mut ops: Option<&mut super::messages::operations::Operations>, battle: bool) -> Option<()> {
         let (id,body) = text.split_once(' ')?;
         let id = integer(id)?;
         if id == -1 && op == "IsSy" && body == "0" {
@@ -166,6 +169,7 @@ impl Pets {
             self.name_sent = None;
             self.notice.clear();
             self.slots = Default::default();
+            self.abandon_sent = None;
             self.pending = None;
             self.abandoning = false;
             return Some(());
@@ -203,6 +207,19 @@ impl Pets {
                 skills.push(PetSkill { slot: index, name, description, cost, flags });
             }
             let pet = slot.as_mut()?;
+            if pet.skills_synced && self.skill_move.is_none() && let Some(ops) = ops {
+                for skill in &skills {
+                    if !pet.skills.iter().any(|s| s.name == skill.name) {
+                        ops.action(format!("{}学会了「{}」。",pet.label(),skill.name),SKYBLUE);
+                    }
+                }
+                for old in &pet.skills {
+                    if !skills.iter().any(|s| s.name == old.name || s.slot == old.slot) {
+                        ops.action(format!("{}遗忘了「{}」。",pet.label(),old.name),SKYBLUE);
+                    }
+                }
+            }
+            pet.skills_synced = true;
             pet.skills = skills;
             pet.can_walk = can_walk;
             if self.skill_move.is_some_and(|(index,_)| index == i) {
@@ -216,11 +233,51 @@ impl Pets {
             let mut fields = body.split_terminator('|');
             let mask = integer(fields.next()?)? as u32;
             if i == self.selected { self.abandoning = false; }
-            if mask == 0 { *slot = None; }
+            let previous = slot.as_ref().map(|pet| pet.values);
+            let swapping = self.swap.as_ref().is_some_and(|s| s.remaining & (1 << i) != 0);
+            if mask == 0 {
+                if self.abandon_sent.is_some_and(|(index,_)| index == i) {
+                    if let (Some((_,at)),Some(pet),Some(ops)) = (self.abandon_sent.take(),slot.as_ref(),ops.as_deref_mut()) {
+                        if !swapping && get_time()-at < 5.0 {
+                            ops.action(format!("已放弃宠物「{}」。",pet.label()),ORANGE);
+                        }
+                    }
+                }
+                *slot = None;
+            }
             else {
                 if slot.is_none() && mask != 1 { return Some(()); }
                 Pet::apply(slot, if mask == 1 { u32::MAX } else { mask }, &mut fields)?;
+                if swapping && let Some(pet) = slot.as_mut() { pet.skills_synced = false; }
                 let pet = slot.as_ref()?;
+                if !swapping && let Some(ops) = ops.as_deref_mut() {
+                    if let Some(old) = previous {
+                        if old[9] > 0 && pet.values[9] > old[9] {
+                            ops.action(format!("{}升至 Lv.{}。",pet.label(),pet.values[9]),GOLD);
+                        }
+                        if !battle && mask != 1 && old[9] == pet.values[9] {
+                            let hp = pet.values[3].saturating_sub(old[3]);
+                            let mp = pet.values[5].saturating_sub(old[5]);
+                            let gain = match (hp > 0, mp > 0) {
+                                (true,true) => Some(format!("HP {hp}，MP {mp}")),
+                                (true,false) => Some(format!("HP {hp}")),
+                                (false,true) => Some(format!("MP {mp}")),
+                                _ => None,
+                            };
+                            if let Some(gain) = gain { ops.action(format!("{}回复 {gain}。",pet.label()),GREEN); }
+                        }
+                        let state = pet.values[24];
+                        if i == self.selected && state != old[24] && self.pending.is_some_and(|(n,_)| n == state) {
+                            let action = if (state ^ old[24]) & 16 != 0 {
+                                if state & 16 != 0 { "开始散步" } else { "结束散步" }
+                            } else if old[24] & 3 == 3 && state & 3 == 0 { "已收回" }
+                            else { ["已休息","已待机","已出战","已放出"][(state & 3) as usize] };
+                            ops.action(format!("{}{action}。",pet.label()),SKYBLUE);
+                        }
+                    } else {
+                        ops.action(format!("获得宠物「{}」。",pet.label()),GREEN);
+                    }
+                }
                 if i == self.selected && (mask == 1 || mask & (1 << 24) != 0)
                     && self.pending.is_some_and(|(n,_)| n == pet.values[24]) {
                     self.pending = None;
@@ -231,7 +288,12 @@ impl Pets {
                 self.cancel_rename();
                 if let Some((expected,_)) = self.name_sent.take() {
                     self.notice = match &self.slots[i] {
-                        Some(pet) if pet.title == expected => "宠物名称已更新".into(),
+                        Some(pet) if pet.title == expected => {
+                            if let Some(ops) = ops {
+                                ops.action(format!("宠物已改名为「{}」。",pet.label()),SKYBLUE);
+                            }
+                            "宠物名称已更新".into()
+                        }
                         Some(_) => "名称未按请求变更，请核对".into(),
                         None => String::new(),
                     };
@@ -331,6 +393,7 @@ impl Pets {
                 if let Some(pos) = tile {
                     if let Err(e) = connection.send(format!("FvWm {} {} {}",
                         number(pos.x),number(pos.y),number(self.selected as i32))) { self.notice = e; }
+                    else { self.abandon_sent = Some((self.selected,get_time())); }
                 } else { self.notice = "请先站稳".into(); }
             }
             return true;

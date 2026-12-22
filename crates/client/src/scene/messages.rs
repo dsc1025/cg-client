@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 mod techshop;
+mod social;
 mod trade;
+pub(super) mod operations;
 use trade::Trade;
 use techshop::{Shop, Selection};
 use macroquad::{miniquad::window, prelude::*};
@@ -307,6 +309,8 @@ const TRADE_TIMEOUT: f64 = 5.0;
 
 #[derive(Default)]
 pub struct Messages {
+    pub(super) ops: operations::Operations,
+    social: social::Social,
     trade_wait: Option<TradeWait>,
     trade_deadline: f64,
     last_shop_serial: u64,
@@ -334,6 +338,10 @@ impl Messages {
     }
 
     pub fn change_map(&mut self) {
+        self.social.bank = None;
+        for r in &mut self.ops.receipts { r.expires = 0.0; }
+        self.flush_operations(true,false);
+        self.ops = operations::Operations::default();
         self.pending_shop = None;
         self.close_trade();
         self.focus(false);
@@ -371,7 +379,7 @@ impl Messages {
         if dialog.serial != 0 {
             if self.closed_shop == Some((dialog.object, dialog.reply_to)) {
                 self.closed_shop = None;
-                if !rest.trim_end().ends_with("|refresh") { self.system(dialog.body.trim()); }
+                self.trade_result(dialog.reply_to, rest.trim_end().ends_with("|refresh"), dialog.body.trim());
                 return false;
             }
             if dialog.serial <= self.last_shop_serial { return false; }
@@ -387,9 +395,13 @@ impl Messages {
                         self.last_shop_serial = dialog.serial;
                         self.trade_wait = Some(TradeWait::Refresh);
                         self.trade_deadline = get_time()+TRADE_TIMEOUT;
+                        self.trade_result(dialog.reply_to, true, "");
                         return false;
                     }
-                    (Some(TradeWait::Result | TradeWait::Menu), 333) if !refresh => {}
+                    (Some(TradeWait::Result), 333) if !refresh => {
+                        self.trade_result(dialog.reply_to, false, dialog.body.trim());
+                    }
+                    (Some(TradeWait::Menu), 333) if !refresh => {}
                     (Some(TradeWait::List(seq)), received) if seq == received && dialog.trade.is_some() => {
                         if old.sequence == received {
                             dialog.frame.position = old.frame.position;
@@ -468,7 +480,13 @@ impl Messages {
                 if dialog.shop_local(button, option) { return true; }
                 if dialog.trade_local(button, option) { return true; }
                 let trade = if button == 1 && dialog.trade.is_some() {
-                    let Some(reply) = dialog.trade.as_ref().and_then(Trade::reply) else { return true };
+                    let Some(trade) = dialog.trade.as_mut() else { return true };
+                    let Some(reply) = trade.reply() else {
+                        let reason = trade.blocked_reason();
+                        trade.clear_selection();
+                        self.push(reason.to_owned(),ORANGE);
+                        return true;
+                    };
                     button = 0;
                     Some(reply)
                 } else { None };
@@ -493,6 +511,7 @@ impl Messages {
                         return true;
                     }
                     if let Some(trade) = dialog.trade.as_mut().filter(|_| button == 0) {
+                        if let Some(r) = trade.receipt(dialog.serial) { self.ops.receipts.push(r); }
                         trade.clear_selection();
                         self.trade_wait = Some(TradeWait::Result);
                         self.trade_deadline = get_time()+TRADE_TIMEOUT;

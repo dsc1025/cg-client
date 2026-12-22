@@ -81,6 +81,7 @@ pub struct Status {
     allocation: std::collections::VecDeque<usize>,
     held_point: Option<(usize,bool,f64)>,
     pending: Option<f64>,
+    allocated: [usize;5],
     front: Option<bool>,
     row_pending: Option<f64>,
     titles: titles::Titles,
@@ -122,6 +123,11 @@ fn position(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-214.0,p.y+CONTENT_TOP,1
 
 impl Status {
     pub(super) fn editing(&self) -> bool { !self.allocation.is_empty() || self.titles.editing() }
+    pub(super) fn injury_and_souls(&self) -> (Option<i32>,Option<i32>) {
+        (self.player.detail[11],self.player.detail[13])
+    }
+    pub(super) fn level(&self) -> Option<i32> { self.player.basic[14] }
+    pub(super) fn balances(&self) -> [Option<i32>;3] { [self.player.basic[0],self.mp(),self.gold()] }
     pub fn mp(&self) -> Option<i32> { self.player.basic[2] }
     pub(super) fn map_titles(&self) -> (&str,&str) {
         (self.titles.active(&self.player).unwrap_or(""), &self.player.title)
@@ -132,6 +138,7 @@ impl Status {
         self.held_point = None;
         self.pending = None;
         self.allocation.clear();
+        self.allocated = [0;5];
         self.notice = notice.into();
     }
 
@@ -146,11 +153,17 @@ impl Status {
         }
     }
 
-    pub fn receive(&mut self, op: &str, text: &str, connection: &Connection) {
+    pub fn receive(&mut self, op: &str, text: &str, connection: &Connection, ops: &mut super::messages::operations::Operations) {
         if op == "Ov" {
             if let Some(row @ (0 | 1)) = integer(text.trim()) {
-                self.front = Some(row == 1);
-                if self.row_pending.take().is_some() { self.notice.clear(); }
+                let previous = self.front.replace(row == 1);
+                if let Some(sent) = self.row_pending.take() {
+                    self.notice.clear();
+                    if get_time()-sent <= 10.0 && previous != self.front {
+                        let label = if row == 1 { "前排" } else { "后排" };
+                        ops.action(format!("已切换至{label}。"),SKYBLUE);
+                    }
+                }
             }
             return;
         }
@@ -170,7 +183,12 @@ impl Status {
                 if get_time()-time > 10.0 {
                     self.stop_allocation("加点超时，已停止后续分配，请核对点数");
                 } else if points.checked_sub(1) == Some(self.player.points) {
-                    self.allocation.pop_front();
+                    if let Some(i) = self.allocation.pop_front() { self.allocated[i] += 1; }
+                    if self.allocation.is_empty() {
+                        let changes = BASE.iter().zip(self.allocated).filter(|(_,n)| *n > 0)
+                            .map(|(name,n)| format!("{name} +{n}")).collect::<Vec<_>>();
+                        ops.action(format!("加点成功，{}。",changes.join("、")),GREEN);
+                    }
                     self.submit_next(connection);
                 } else {
                     self.stop_allocation("加点中断，已生效的点数保留，请核对属性");
@@ -186,7 +204,9 @@ impl Status {
             if let (Some(old),Some(level)) = (level,self.player.basic[14]) {
                 if level > old { self.notice = format!("角色升至 Lv.{level}"); }
             }
-            self.titles.acknowledge(mask as i32, &self.player);
+            if let Some(text) = self.titles.acknowledge(mask as i32, &self.player) {
+                ops.action(text,SKYBLUE);
+            }
         }
     }
 
