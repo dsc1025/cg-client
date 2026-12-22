@@ -753,6 +753,34 @@ impl Online {
         Ok(())
     }
 
+    pub fn empty_ground(&mut self, pos: (f32,f32)) -> bool {
+        if self.stationary_tile().is_none() || self.minimap.covers(pos)
+            || !(0.0..screen_width()).contains(&pos.0) || !(38.0..screen_height()-38.0).contains(&pos.1)
+            || (!self.message.is_empty() && pos.1 >= screen_height()-80.0) { return false; }
+        let mouse = ScreenPoint { x: pos.0, y: pos.1 };
+        if self.pick(mouse,false).is_some() { return false; }
+        let level = &self.level;
+        let view = level.aligned_view();
+        let point = level.camera.unproject(mouse,view);
+        let tile = point.tile();
+        if !level.map.cell(tile).is_some_and(|c| c.ground != 0 && c.walkable && !c.exit && c.object == 0)
+            || self.entities.values().any(|e| e.walker.position().tile() == tile) { return false; }
+        let actor_hit = |position: WorldPoint| {
+            let p = level.actor_point(position);
+            let scale = level.camera.zoom();
+            position.tile() == tile || Rect::new(p.x-28.0*scale,p.y-80.0*scale,56.0*scale,92.0*scale).contains(pos.into())
+        };
+        if level.walker.as_ref().is_some_and(|w| actor_hit(w.position()))
+            || self.follower.iter().chain(self.entities.values().filter_map(|e| e.follower.as_ref().map(|f| &f.pet)))
+                .any(|pet| actor_hit(pet.position())) { return false; }
+        !level.visible.iter().any(|(tile,pic,layer)| {
+            if *layer == Layer::Ground { return false; }
+            let center = tile.center();
+            Rect::new(center.x+pic.offset.0 as f32,center.y+pic.offset.1 as f32,
+                pic.size.0 as f32,pic.size.1 as f32).contains(vec2(point.x,point.y))
+        })
+    }
+
     fn pick(&mut self, mouse: ScreenPoint, cycle: bool) -> Option<i32> {
         let view = self.level.aligned_view();
         let world = self.level.camera.unproject(mouse, view);

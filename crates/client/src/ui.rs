@@ -1,4 +1,6 @@
 pub(crate) mod font;
+mod item_text;
+pub(crate) use item_text::ItemLine;
 use font::Font;
 use macroquad::prelude::*;
 use macroquad::miniquad::window;
@@ -279,6 +281,43 @@ impl Ui {
         self.formatted(args, |text| self.label(text, x, y, size, color));
     }
 
+    pub(crate) fn item_name(&self, text: &str, row: Rect, size: u16, centered: bool, hover: f64) {
+        let width = self.width(text,size);
+        let y = row.y+row.h*0.5+size as f32/3.0;
+        let left = |w: f32| if centered { row.x+(row.w-w)*0.5 } else { row.x };
+        if width <= row.w && text.chars().count() <= 8 {
+            self.label(text,left(width),y,size,WHITE);
+        } else if hover >= 0.5 {
+            let speed = 2.0*size as f32;
+            let distance = (width-row.w).max(0.0);
+            let offset = ((hover-0.5) as f32 % (distance/speed+1.0)*speed).min(distance);
+            self.scrolling_label(text,row,size,offset);
+        } else {
+            let mut prefix = text.char_indices().nth(7).map_or(text,|(end,_)| &text[..end]);
+            let dots = self.width("…",size);
+            while !prefix.is_empty() && self.width(prefix,size)+dots > row.w {
+                prefix = &prefix[..prefix.char_indices().next_back().unwrap().0];
+            }
+            self.label_fmt(format_args!("{prefix}…"),left(self.width(prefix,size)+dots),y,size,WHITE);
+        }
+    }
+
+    fn scrolling_label(&self, text: &str, row: Rect, size: u16, offset: f32) {
+        let p = text_origin(row.x-offset,row.y+row.h*0.5+size as f32/3.0);
+        if let Some(font) = &self.font {
+            self.flush_text();
+            font.draw_clipped(text,p.x,p.y,size,WHITE,Some((row.x,row.x+row.w)));
+        } else {
+            for (i,c) in text.char_indices() {
+                let x = p.x+self.width(&text[..i],size);
+                let glyph = &text[i..i+c.len_utf8()];
+                if x >= row.x && x+self.width(glyph,size) <= row.x+row.w {
+                    self.label(glyph,x,p.y,size,WHITE);
+                }
+            }
+        }
+    }
+
     pub fn label(&self, text: &str, x: f32, y: f32, size: u16, color: Color) {
         if text.is_empty() { return; }
         if self.window.borrow().active {
@@ -373,13 +412,23 @@ impl Ui {
     }
 
     pub fn tooltip_parts(&self, title: &str, parts: &[&str]) {
+        self.tooltip_content(title,parts,None);
+    }
+
+    pub(crate) fn item_tooltip(&self, title: &str, summary: &str, detail: &str) {
+        self.tooltip_content(title,&[summary],Some(detail));
+    }
+
+    fn tooltip_content(&self, title: &str, parts: &[&str], detail: Option<&str>) {
         if !self.interactive { return; }
         let w = screen_width().min(300.0);
         let mut rows = self.wrap(title,w-24.0,18);
         let heading = rows.len();
         for part in parts { rows.extend(self.wrapped_lines(part,w-24.0,18)); }
-        rows.truncate(((screen_height()-18.0)/23.0) as usize);
-        let h = rows.len() as f32*23.0+18.0;
+        let extra = detail.map(|s| self.item_lines(s,w-24.0,18)).unwrap_or_default();
+        let limit = ((screen_height()-18.0)/23.0) as usize;
+        rows.truncate(limit);
+        let h = (rows.len()+extra.len()).min(limit) as f32*23.0+18.0;
         let (mx,my) = mouse_position();
         let x = (mx+16.0).min(screen_width()-w).max(0.0);
         let y = if my+h+18.0 <= screen_height() { my+18.0 } else { (my-h-8.0).max(0.0) };
@@ -387,6 +436,9 @@ impl Ui {
         draw_rectangle_lines(x,y,w,h,2.0,GOLD);
         for (i,line) in rows.iter().enumerate() {
             self.label(line,x+12.0,y+25.0+i as f32*23.0,18,if i<heading { GOLD } else { WHITE });
+        }
+        for (i,line) in extra.iter().take(limit-rows.len()).enumerate() {
+            line.draw(self,x+12.0,y+25.0+(rows.len()+i) as f32*23.0,18);
         }
     }
 

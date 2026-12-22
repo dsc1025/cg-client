@@ -127,6 +127,10 @@ impl Pets {
         self.equipping().then_some(self.selected)
     }
 
+    pub(super) fn equipment_level(&self) -> Option<i32> {
+        self.slots[self.equipment_slot()?].as_ref().map(|pet| pet.values[9])
+    }
+
     pub(super) fn prepare_gear(&self, bag: &mut Bag, resources: &mut Resources) {
         if self.equipping() {
             if let Some((_,image)) = self.equipment_info(self.selected) {
@@ -135,7 +139,7 @@ impl Pets {
         }
     }
 
-    fn gear_layout(&self) -> PanelLayout {
+    pub(super) fn gear_layout(&self) -> PanelLayout {
         let p = self.bounds();
         let x = p.x+PADDING+210.0;
         PanelLayout { bounds: Rect::new(x+(p.w-210.0-2.0*PADDING-282.0)*0.5,p.y,282.0,350.0),scale:1.0 }

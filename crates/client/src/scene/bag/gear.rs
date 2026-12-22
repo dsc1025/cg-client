@@ -20,10 +20,11 @@ pub struct Gear {
 
 #[derive(Default)]
 pub struct View {
-    owner: usize,
+    pub(super) owner: usize,
     selected: Option<usize>,
     options: Vec<Option<usize>>,
     offset: usize,
+    hover_start: std::cell::Cell<Option<(usize,f64)>>,
     preview: Option<GearPreview>,
     image: u32,
     notice: String,
@@ -39,12 +40,6 @@ impl Gear {
         }
     }
 
-    pub fn layout(&self) -> PanelLayout {
-        let mut p = PanelLayout::centered(282.0,CONTENT_TOP+3.0*72.0+66.0+PADDING);
-        p.bounds = self.frame.place(p.bounds);
-        p
-    }
-
     pub fn hide(&mut self) {
         self.open = false;
         self.view.reset();
@@ -56,6 +51,7 @@ impl View {
         self.selected = None;
         self.options.clear();
         self.offset = 0;
+        self.hover_start.set(None);
         self.notice.clear();
     }
 
@@ -78,42 +74,44 @@ impl View {
         if self.owner == 0 { &HUMAN } else { &PET }
     }
 
-    fn cell(&self, p: &PanelLayout, i: usize) -> Rect {
+    pub(super) fn cell(&self, p: &PanelLayout, i: usize) -> Rect {
         let (_,x,y) = self.slots()[i];
-        p.rect(20.0+x as f32*88.0,CONTENT_TOP+y as f32*72.0,66.0,66.0)
+        p.rect(PADDING+x as f32*88.0,CONTENT_TOP+y as f32*72.0,66.0,66.0)
     }
 
-    fn hit(&self, p: &PanelLayout, pos: (f32,f32)) -> Option<usize> {
+    pub(super) fn hit(&self, p: &PanelLayout, pos: (f32,f32)) -> Option<usize> {
         (0..self.slots().len()).find(|&i| self.cell(p,i).contains(pos.into()))
     }
 }
 
-struct Dropdown {
-    bounds: Rect,
+pub(super) struct Dropdown {
+    pub(super) bounds: Rect,
     track: Rect,
     row_height: f32,
 }
 
 impl Dropdown {
-    fn row(&self, index: usize) -> Rect {
+    pub(super) fn row(&self, index: usize) -> Rect {
         Rect::new(self.bounds.x,self.bounds.y+index as f32*self.row_height,
             self.bounds.w-self.track.w,self.row_height)
+    }
+
+    pub(super) fn new(p: &PanelLayout, cell: Rect, count: usize, width: f32) -> Self {
+        let s = p.scale;
+        let row_height = 26.0*s;
+        let h = count.clamp(1,PAGE) as f32*row_height;
+        let w = width*s;
+        let x = (cell.x+cell.w*0.5-w*0.5).clamp(p.bounds.x+8.0*s,p.bounds.x+p.bounds.w-w-8.0*s);
+        let below = cell.y+cell.h+3.0*s;
+        let y = if below+h <= p.bounds.y+p.bounds.h-4.0*s { below } else { cell.y-h-3.0*s };
+        let bar = if count > PAGE { 10.0*s } else { 0.0 };
+        Dropdown { bounds: Rect::new(x,y,w,h), track: Rect::new(x+w-bar,y,bar,h), row_height }
     }
 }
 
 impl Bag {
     fn dropdown(&self, g: &View, p: &PanelLayout, slot: usize) -> Dropdown {
-        let options = &g.options;
-        let cell = g.cell(p,slot);
-        let s = p.scale;
-        let row_height = 26.0*s;
-        let h = options.len().clamp(1,PAGE) as f32*row_height;
-        let w = 218.0*s;
-        let x = (cell.x+cell.w*0.5-w*0.5).clamp(p.bounds.x+8.0*s,p.bounds.x+p.bounds.w-w-8.0*s);
-        let below = cell.y+cell.h+3.0*s;
-        let y = if below+h <= p.bounds.y+p.bounds.h-4.0*s { below } else { cell.y-h-3.0*s };
-        let bar = if options.len() > PAGE { 10.0*s } else { 0.0 };
-        Dropdown { bounds: Rect::new(x,y,w,h), track: Rect::new(x+w-bar,y,bar,h), row_height }
+        Dropdown::new(p,g.cell(p,slot),g.options.len(),MENU_WIDTH)
     }
 
     pub(in crate::scene) fn sync_pets(&mut self, pets: &Pets) {
@@ -127,6 +125,9 @@ impl Bag {
     }
 
     pub(super) fn gear_changed(&mut self, owner: usize, slot: usize) {
+        if owner != 0 && self.drag.is_some_and(|(from,_,_,pet)| pet == owner && from == slot) {
+            self.reset_selection();
+        }
         if slot >= FIRST || owner == 0 { self.gear.view.reset(); }
         if slot >= FIRST || self.pet_gear.owner == owner { self.pet_gear.reset(); }
     }
@@ -135,12 +136,12 @@ impl Bag {
         if pet { &self.pet_gear } else { &self.gear.view }
     }
 
-    fn equipped(&self, owner: usize, slot: usize) -> Option<&Item> {
+    pub(super) fn equipped(&self, owner: usize, slot: usize) -> Option<&Item> {
         if owner == 0 { self.slots[slot].as_ref() }
         else { self.pet_slots[owner-1][slot].as_ref() }
     }
 
-    fn select_slot(&mut self, pet: bool, hit: Option<usize>) {
+    pub(super) fn select_slot(&mut self, pet: bool, hit: Option<usize>) {
         let owner = self.view(pet).owner;
         let occupied = hit.is_some_and(|i| self.equipped(owner,i).is_some());
         let g = if pet { &mut self.pet_gear } else { &mut self.gear.view };
@@ -153,15 +154,15 @@ impl Bag {
             let matches = if owner == 0 {
                 item.equipment() == Some(match slot { 3 => 2, 6 => 5, _ => slot })
             } else {
-                matches!((slot,item.kind),(0,56) | (1,58 | 59) | (2,60) | (3 | 4,57 | 61))
+                item.matches_pet_slot(slot)
             };
             if matches { g.options.push(Some(i)); }
         }
     }
 
     pub(in crate::scene) fn update_gear(&mut self, input: &FrameInput, connection: &Connection) -> bool {
-        let p = self.gear.layout();
-        if self.gear.frame.drag(input,p.bounds,p.scale) { return true; }
+        let p = self.panel_layout(true);
+        if !self.open && self.gear.frame.drag(input,p.bounds,p.scale) { return true; }
         if clicked(input,WindowFrame::close(p.bounds,p.scale)) ||
             (input.keys_pressed.contains(&KeyCode::Escape) && !self.gear.view.cancel()) {
             self.gear.hide();
@@ -177,6 +178,17 @@ impl Bag {
         if pet && owner == 0 { return; }
         let selected = g.selected;
         let hit = g.hit(p,input.position);
+        if input.left.pressed && !input.left.released &&
+            !selected.is_some_and(|i| self.dropdown(g,p,i).bounds.contains(input.position.into())) {
+            if let Some(slot) = hit.filter(|&i| self.equipped(owner,i).is_some()) {
+                self.reset_selection();
+                self.gear.view.reset();
+                self.pet_gear.reset();
+                if !pet { self.selected = Some(slot); }
+                self.drag = Some((slot,input.position.into(),false,owner));
+                return;
+            }
+        }
         let Some(slot) = selected else {
             if input.left.pressed { self.select_slot(pet,hit); }
             return;
@@ -204,8 +216,7 @@ impl Bag {
             (slot,to)
         };
         let line = if pet {
-            let who = |i| if i < FIRST { owner } else { 0 };
-            format!("Cpa {} {} {} {}",who(from),number(from as i32),who(to),number(to as i32))
+            Self::pet_move_line(owner,from,to)
         } else { format!("yi {} {} -1",number(from as i32),number(to as i32)) };
         g.reset();
         if let Err(e) = connection.send(line) { g.notice = e; }
@@ -213,14 +224,25 @@ impl Bag {
 
     pub(in crate::scene) fn gear_tooltip(&self, ui: &Ui, p: &PanelLayout, pet: bool) {
         let g = self.view(pet);
-        if g.selected.is_some() { return; }
+        if let Some(slot) = g.selected {
+            let menu = self.dropdown(g,p,slot);
+            let mouse = mouse_position().into();
+            for (i,&option) in g.options.iter().skip(g.offset).take(PAGE).enumerate() {
+                if !menu.row(i).contains(mouse) { continue; }
+                if let Some(item) = option.and_then(|index| self.slots[index].as_ref()) {
+                    item.tooltip(ui);
+                }
+                break;
+            }
+            return;
+        }
         let item = g.hit(p,mouse_position()).and_then(|i| self.equipped(g.owner,i));
-        if let Some(item) = item { ui.tooltip_parts(&item.name,&[&format!("等级 {}",item.level),item.detail.trim()]); }
+        if let Some(item) = item { ui.item_tooltip(&item.name,&format!("等级 {}",item.level),&item.detail); }
     }
 
     pub(in crate::scene) fn draw_gear(&self, ui: &Ui) {
-        let p = self.gear.layout();
-        self.gear.frame.draw(ui,p.bounds,p.scale,"人物装备",0.0);
+        let p = self.panel_layout(true);
+        self.gear.frame.draw(ui,p.bounds,p.scale,"装备",0.0);
         self.draw_slots(ui,&p,false);
     }
 
@@ -245,21 +267,35 @@ impl Bag {
             let menu = self.dropdown(g,p,slot);
             let r = menu.bounds;
             draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(15,27,39,255));
+            let previous = g.hover_start.take();
             for (i,&option) in g.options.iter().skip(g.offset).take(PAGE).enumerate() {
                 let row = menu.row(i);
-                if ui.interactive && row.contains(mouse_position().into()) {
+                let hovered = ui.interactive && row.contains(mouse_position().into());
+                if hovered {
                     draw_rectangle(row.x,row.y,row.w,row.h,Color::from_rgba(43,84,118,255));
                 }
                 let label = match option {
                     None => "解除装备",
                     Some(index) => self.slots[index].as_ref().map_or("",|item| item.name.as_str()),
                 };
-                let mut size = font(16);
-                while size > font(11) && ui.width(label,size) > row.w-16.0*s { size -= 1; }
-                ui.label(label,row.x+8.0*s,row.y+row.h*0.5+size as f32/3.0,size,
-                    if option.is_none() { GOLD } else { WHITE });
+                let size = font(16);
+                let x = row.x+8.0*s;
+                let y = row.y+row.h*0.5+size as f32/3.0;
+                let width = (row.w-16.0*s).min(128.0*s);
+                if option.is_none() {
+                    ui.label(label,x,y,size,GOLD);
+                    continue;
+                }
+                let elapsed = if hovered {
+                    let now = get_time();
+                    let index = g.offset+i;
+                    let start = previous.filter(|&(n,_)| n == index).map_or(now,|(_,t)| t);
+                    g.hover_start.set(Some((index,start)));
+                    now-start
+                } else { 0.0 };
+                ui.item_name(label,Rect::new(x,row.y,width,row.h),size,false,elapsed);
             }
-            if g.options.is_empty() { ui.label("没有匹配的装备",r.x+8.0*s,r.y+18.0*s,font(16),GRAY); }
+            if g.options.is_empty() { ui.label("无匹配",r.x+8.0*s,r.y+18.0*s,font(16),GRAY); }
             ui.scrollbar(menu.track,g.offset,PAGE,g.options.len());
             draw_rectangle_lines(r.x,r.y,r.w,r.h,2.0*s,SKYBLUE);
             return;

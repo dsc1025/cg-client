@@ -117,8 +117,8 @@ fn minus(p: Rect, i: usize) -> Rect {
 
 fn accept(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-162.0, p.y+p.h-PADDING-36.0, 76.0, 36.0) }
 fn cancel(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-76.0, p.y+p.h-PADDING-36.0, 76.0, 36.0) }
-fn title_button(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-80.0,p.y+CONTENT_TOP-5.0,80.0,26.0) }
-fn position(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-214.0,p.y+CONTENT_TOP-5.0,128.0,26.0) }
+fn title_button(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-80.0,p.y+CONTENT_TOP,80.0,26.0) }
+fn position(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-214.0,p.y+CONTENT_TOP,128.0,26.0) }
 
 impl Status {
     pub(super) fn editing(&self) -> bool { !self.allocation.is_empty() || self.titles.editing() }
@@ -302,7 +302,7 @@ impl Status {
         } else { self.titles.current(data) };
         let limit = ((position(p).x-p.x-PADDING-6.0)/17.0) as usize;
         let end = title.char_indices().nth(limit).map_or(title.len(), |(i,_)| i);
-        ui.label(&title[..end],p.x+PADDING,p.y+CONTENT_TOP+14.0,17,LIGHTGRAY);
+        ui.label(&title[..end],p.x+PADDING,p.y+CONTENT_TOP+19.0,17,LIGHTGRAY);
         let row_label = match (self.row_pending,self.front) {
             (Some(_),_) => "切换中…",
             (_,Some(true)) => "前排 → 后排",
@@ -312,8 +312,8 @@ impl Status {
         ui.button_sized(position(p),row_label,false,16);
         ui.button_sized(title_button(p),"称号",false,17);
         let half = (p.w-2.0*PADDING-12.0)*0.5;
-        self.meter(ui,Rect::new(p.x+PADDING,p.y+CONTENT_TOP+26.0,half,28.0),0,"生命 HP",Color::from_rgba(157,55,69,255),255);
-        self.meter(ui,Rect::new(p.x+PADDING+12.0+half,p.y+CONTENT_TOP+26.0,half,28.0),2,"魔力 MP",Color::from_rgba(36,94,158,255),255);
+        self.meter(ui,Rect::new(p.x+PADDING,p.y+CONTENT_TOP+31.0,half,28.0),0,"生命 HP",Color::from_rgba(157,55,69,255),255);
+        self.meter(ui,Rect::new(p.x+PADDING+12.0+half,p.y+CONTENT_TOP+31.0,half,28.0),2,"魔力 MP",Color::from_rgba(36,94,158,255),255);
         ui.label_fmt(format_args!("经验  {} / {}",Value(b[12]),Value(b[13])),p.x+PADDING,p.y+CONTENT_TOP+77.0,18,WHITE);
         ui.label_fmt(format_args!("金币  {}",Value(self.gold())),p.x+PADDING+12.0+half,p.y+CONTENT_TOP+77.0,18,GOLD);
         let row = |column: usize, i: usize, label: &str, v: Option<i32>| {

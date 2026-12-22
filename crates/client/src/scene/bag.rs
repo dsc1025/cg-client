@@ -2,18 +2,24 @@ use cg_core::{coords::Tile, resources::Resources};
 use macroquad::prelude::*;
 
 use super::assets::{Key, Textures};
+use super::pets::Pets;
 pub(super) mod gear;
 use crate::ui::{Edit, WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{PanelLayout, Ui, clicked}};
 
 const FIRST: usize = 8;
 const END: usize = FIRST + 20;
-const BAG_HINTS: [&str;4] = ["左键查看，拖动整组移动或堆叠","Shift + 拖动可指定拆分或合并数量","右键使用物品或穿戴装备","在装备窗口选择部位可换装或卸下"];
+const BAG_HEIGHT: f32 = CONTENT_TOP+3.0*72.0+66.0+PADDING;
+const BAG_WIDTH: f32 = 2.0*PADDING+4.0*59.0+56.0;
+const GEAR_WIDTH: f32 = 2.0*PADDING+2.0*88.0+66.0;
+const PANEL_GAP: f32 = 12.0;
+const MENU_WIDTH: f32 = 8.0*16.0 + 16.0 + 10.0;
 
 struct Item {
     id: i32,
     kind: i32,
     flags: u32,
+    field_usable: bool,
     two_handed: bool,
     name: String,
     detail: String,
@@ -24,6 +30,12 @@ struct Item {
 }
 
 impl Item {
+    fn tooltip(&self, ui: &Ui) {
+        let mut summary = format!("等级 {}   数量 {}",self.level,self.count);
+        if self.equipment().is_some() { summary.push_str(&format!("   {}",self.equipment_hint())); }
+        ui.item_tooltip(&self.name,&summary,&self.detail);
+    }
+
     fn can_merge(&self, other: &Item) -> bool {
         self.stackable && other.stackable && self.id == other.id
             && self.flags & 8 != 0 && other.flags & 8 != 0
@@ -33,13 +45,21 @@ impl Item {
         self.name.char_indices().nth(2).map_or(self.name.as_str(),|(end,_)| &self.name[..end])
     }
 
-    fn destroyed_on_drop(&self) -> bool { self.flags & 0x20 != 0 }
-
     fn equipment_hint(&self) -> &str {
         if self.flags & 8 == 0 { "未鉴定，无法装备" }
         else if self.flags & 0x80 == 0 { "当前无法装备" }
         else if self.two_handed { "双手装备" }
         else { "可装备" }
+    }
+
+    fn matches_pet_slot(&self, slot: usize) -> bool {
+        matches!((slot,self.kind),(0,56) | (1,58 | 59) | (2,60) | (3 | 4,57 | 61))
+    }
+
+    fn can_equip_pet(&self, pets: &Pets, slot: usize) -> bool {
+        let required = if self.level <= 1 { self.level } else { (self.level-1).saturating_mul(10) };
+        self.matches_pet_slot(slot) && self.flags & 8 != 0 &&
+            pets.equipment_level().is_some_and(|level| level >= required)
     }
 
     fn equipment(&self) -> Option<usize> {
@@ -55,6 +75,9 @@ impl Item {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ItemAction { Use, Equip(usize), Drop }
+
 enum GoldDrop {
     Input(Edit),
     Confirm(i32),
@@ -65,6 +88,9 @@ struct Split {
     to: usize,
     amount: Edit,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DropZone { Bag, Gear, Pet, Quick, Ground, Blocked }
 
 #[derive(Default)]
 pub struct Bag {
@@ -79,12 +105,12 @@ pub struct Bag {
     icon_priority: (bool,bool,Option<usize>),
     pub open: bool,
     selected: Option<usize>,
+    menu_open: bool,
     shortcuts: [Option<usize>; 3],
-    drag: Option<(usize, Vec2, bool)>,
+    drag: Option<(usize, Vec2, bool, usize)>,
+    drop_zone: Option<DropZone>,
     split: Option<Split>,
     targeting: Option<f64>,
-    confirm: bool,
-    dropping: bool,
     gold_drop: Option<GoldDrop>,
     notice: String,
 }
@@ -109,7 +135,7 @@ struct BagLayout {
     panel: PanelLayout,
     close: Rect,
     action: Rect,
-    discard: Rect,
+    cancel: Rect,
     gold: Rect,
     cells: [Rect; END-FIRST],
     details: Rect,
@@ -117,22 +143,21 @@ struct BagLayout {
 
 impl BagLayout {
     fn adjust(&self, plus: bool) -> Rect {
-        self.panel.rect(if plus { 566.0 } else { 332.0 },132.0,44.0,42.0)
+        self.panel.rect(if plus { 268.0 } else { PADDING },132.0,44.0,42.0)
     }
 
-    fn new(frame: &WindowFrame) -> Self {
-        let width = 696.0;
-        let height = 362.0;
-        let mut panel = PanelLayout::centered(width, height);
-        panel.bounds = frame.place(panel.bounds);
+    fn new(bag: &Bag) -> Self {
+        let width = BAG_WIDTH;
+        let height = BAG_HEIGHT;
+        let panel = bag.panel_layout(false);
         let close = WindowFrame::close(panel.bounds,panel.scale);
         let action = panel.rect(width - PADDING - 132.0, height - PADDING - 38.0, 132.0, 38.0);
-        let discard = panel.rect(width - PADDING - 246.0, height - PADDING - 38.0, 104.0, 38.0);
+        let cancel = panel.rect(width - PADDING - 246.0, height - PADDING - 38.0, 104.0, 38.0);
         let cells = std::array::from_fn(|i| panel.rect(PADDING + (i % 5) as f32 * 59.0,
             CONTENT_TOP + (i / 5) as f32 * 59.0, 56.0, 56.0));
-        let details = panel.rect(332.0, CONTENT_TOP, width - 332.0 - PADDING, height-PADDING-46.0-CONTENT_TOP);
-        let gold = panel.rect(202.0, height-PADDING-38.0, 110.0, 38.0);
-        Self { panel, close, action, discard, gold, cells, details }
+        let details = panel.rect(PADDING, CONTENT_TOP, width - 2.0*PADDING, height-PADDING-46.0-CONTENT_TOP);
+        let gold = panel.rect(width-PADDING-110.0, height-PADDING-38.0, 110.0, 38.0);
+        Self { panel, close, action, cancel, gold, cells, details }
     }
 
     fn slot_at(&self, position: (f32, f32)) -> Option<usize> {
@@ -141,6 +166,19 @@ impl BagLayout {
 }
 
 impl Bag {
+    pub(super) fn panel_layout(&self, gear: bool) -> PanelLayout {
+        let width = if gear { GEAR_WIDTH } else { BAG_WIDTH };
+        if self.open && self.gear.open {
+            let pair = PanelLayout::centered(GEAR_WIDTH+PANEL_GAP+BAG_WIDTH,BAG_HEIGHT);
+            let x = if gear { 0.0 } else { GEAR_WIDTH+PANEL_GAP };
+            return PanelLayout { bounds: pair.rect(x,0.0,width,BAG_HEIGHT), scale: pair.scale };
+        }
+        let frame = if gear { &self.gear.frame } else { &self.frame };
+        let mut panel = PanelLayout::centered(width,BAG_HEIGHT);
+        panel.bounds = frame.place(panel.bounds);
+        panel
+    }
+
     pub(super) fn icon_bytes(&self) -> usize { self.icons.bytes() }
 
     pub fn targets(&self) -> impl Iterator<Item = (i32, &str)> {
@@ -151,10 +189,10 @@ impl Bag {
     fn reset_selection(&mut self) {
         self.split = None;
         self.selected = None;
+        self.menu_open = false;
         self.drag = None;
+        self.drop_zone = None;
         self.targeting = None;
-        self.confirm = false;
-        self.dropping = false;
         self.notice.clear();
     }
 
@@ -162,6 +200,18 @@ impl Bag {
         self.open = false;
         self.gold_drop = None;
         self.reset_selection();
+    }
+
+    pub(super) fn use_on_self(&mut self, connection: &Connection, tile: Option<Tile>) {
+        let Some(start) = self.targeting.take() else { return };
+        let Some(slot) = self.selected else { return };
+        self.reset_selection();
+        if get_time()-start > 8.0 {
+            self.notice = "目标请求超时".into();
+        } else if let Some(pos) = tile {
+            if let Err(e) = connection.send(format!("iVfo {} {} {} 0",
+                number(pos.x),number(pos.y),number(slot as i32))) { self.notice = e; }
+        } else { self.notice = "请停下后再使用".into(); }
     }
 
     pub fn receive(&mut self, op: &str, text: &str, resources: &mut Resources) -> Option<()> {
@@ -198,6 +248,7 @@ impl Bag {
                             id: f[10].parse().ok()?,
                             kind: f[11].parse().ok()?,
                             flags: f[9].parse().ok()?,
+                            field_usable: f[6].parse::<i32>().ok()? & 1 != 0,
                             two_handed: f[5].parse::<i32>().ok()? & 8 != 0,
                             name, detail,
                             level: f[8].parse().ok()?,
@@ -209,6 +260,7 @@ impl Bag {
                     changes.push((slot, item));
                 }
                 for (slot, item) in changes {
+                    if pet.is_none() && slot < FIRST { self.menu_open = false; }
                     let previous = match pet {
                         Some(i) => &self.pet_slots[i][slot],
                         None => &self.slots[slot],
@@ -242,6 +294,7 @@ impl Bag {
                 let (a,b) = (a as usize,b as usize);
                 if a >= END || b >= END { return None; }
                 self.slots.swap(a,b);
+                if a < FIRST || b < FIRST { self.menu_open = false; }
                 self.icons_dirty |= !self.icon_queue.is_empty();
                 self.gear_changed(0,a);
                 self.gear_changed(0,b);
@@ -254,18 +307,12 @@ impl Bag {
                     else if *key == Some(b) { *key = (a >= FIRST).then_some(a); }
                 }
             }
-            "LY" => {
-                if self.targeting.take().is_some() {
-                    self.confirm = true;
-                    self.notice = "确认对自己使用？Esc 取消".into();
-                }
-            }
             _ => return None,
         }
         Some(())
     }
 
-    pub(super) fn bounds(&self) -> Rect { BagLayout::new(&self.frame).panel.bounds }
+    pub(super) fn bounds(&self) -> Rect { self.panel_layout(false).bounds }
 
     pub(super) fn dragging(&self) -> bool { self.drag.is_some() }
 
@@ -273,57 +320,93 @@ impl Bag {
         Rect::new(screen_width()-160.0+50.0*i as f32,screen_height()-36.0,46.0,34.0)
     }
 
-    fn quick_hit(pos: (f32,f32)) -> Option<usize> {
+    pub(super) fn quick_hit(pos: (f32,f32)) -> Option<usize> {
         (0..3).find(|&i| screen_width() >= 850.0 && Self::quick(i).contains(pos.into()))
     }
 
-    pub(super) fn quick_input(&mut self, input: &FrameInput) -> bool {
-        let Some(i) = Self::quick_hit(input.position) else { return false };
-        if input.right.pressed { self.shortcuts[i] = None; }
-        if input.left.pressed {
-            if let Some(slot) = self.shortcuts[i] {
-                self.reset_selection();
-                self.selected = Some(slot);
-                self.open = true;
-                return true;
-            }
-        }
-        false
+    pub(super) fn quick_input(&mut self, i: usize, clear: bool, connection: &Connection, tile: Option<Tile>) {
+        if clear { self.shortcuts[i] = None; return; }
+        if self.targeting.is_some() { return; }
+        let Some(slot) = self.shortcuts[i] else { return };
+        self.reset_selection();
+        if let Some(action) = self.primary_action(slot) {
+            self.selected = Some(slot);
+            self.run_action(action,slot,connection,tile);
+        } else { self.notice = "当前道具无法使用或装备".into(); }
     }
 
     pub(super) fn draw_quick(&self, ui: &Ui) {
         if screen_width() < 850.0 { return; }
         for (i,slot) in self.shortcuts.iter().enumerate() {
             let item = slot.and_then(|j| self.slots[j].as_ref());
-            ui.button_sized(Self::quick(i),item.map_or("+",Item::short_name),item.is_some(),17);
+            let r = Self::quick(i);
+            ui.button_sized(r,"",item.is_some(),17);
+            let key = ["F1","F2","F3"][i];
+            ui.label(key,r.x+(r.w-ui.width(key,12))*0.5,r.y+12.0,12,GOLD);
+            let label = item.map_or("+",Item::short_name);
+            ui.label(label,r.x+(r.w-ui.width(label,16))*0.5,r.y+29.0,16,WHITE);
         }
     }
 
     pub(super) fn tooltip(&self, ui: &Ui) {
-        if self.drag.is_some() { return; }
-        if let Some(slot) = BagLayout::new(&self.frame).slot_at(mouse_position()) {
+        if self.drag.is_some() || self.menu_open || self.editing_quantity() { return; }
+        if let Some(slot) = BagLayout::new(self).slot_at(mouse_position()) {
             if let Some(item) = &self.slots[slot] {
-                ui.tooltip_parts(&item.name,&[&format!("等级 {}   数量 {}",item.level,item.count),item.detail.trim()]);
+                item.tooltip(ui);
             }
         }
     }
 
-    fn equip_target(&self, slot: usize) -> Option<usize> {
+    fn primary_action(&self, slot: usize) -> Option<ItemAction> {
         let item = self.slots[slot].as_ref()?;
-        let first = item.equipment()?;
-        if matches!(first,2 | 5) {
-            for i in first..=first+1 {
-                if self.slots[i].as_ref().is_some_and(|other| {
-                    if first == 2 { other.two_handed || (item.kind == 7) == (other.kind == 7) }
-                    else { item.kind == other.kind }
-                }) { return Some(i); }
-            }
-            if first == 2 && item.two_handed && self.slots[first+1].is_some() { return Some(first+1); }
-            if self.slots[first].is_some() && self.slots[first+1].is_none() && !(first == 2 && item.two_handed) {
-                return Some(first+1);
+        if item.flags & 8 == 0 {
+            None
+        } else if let Some(first) = item.equipment() {
+            let to = match first {
+                2 | 5 => {
+                    let pair = &self.slots[first..=first+1];
+                    let conflict = pair.iter().position(|entry| entry.as_ref().is_some_and(|other| {
+                        if first == 2 {
+                            item.two_handed || other.two_handed || (item.kind == 7) == (other.kind == 7)
+                        } else { item.kind == other.kind }
+                    }));
+                    first + conflict.or_else(|| pair.iter().position(Option::is_none)).unwrap_or(0)
+                }
+                _ => first,
+            };
+            (item.flags & 0x80 != 0).then_some(ItemAction::Equip(to))
+        } else { item.field_usable.then_some(ItemAction::Use) }
+    }
+
+    fn run_action(&mut self, action: ItemAction, slot: usize, connection: &Connection, tile: Option<Tile>) {
+        match action {
+            ItemAction::Equip(to) => self.move_item(connection,slot,to),
+            ItemAction::Drop => self.drop_item(connection,tile,slot),
+            ItemAction::Use => {
+                if tile.is_none() { self.notice = "请停下后再使用".into(); }
+                else {
+                    match connection.send("as".into()) {
+                        Ok(()) => {
+                            self.targeting = Some(get_time());
+                            self.notice = "正在获取使用目标".into();
+                        }
+                        Err(e) => self.notice = e,
+                    }
+                }
             }
         }
-        Some(first)
+    }
+
+    fn item_menu(&self, layout: &BagLayout) -> Option<(gear::Dropdown, usize, [Option<ItemAction>; 2])> {
+        if !self.menu_open { return None; }
+        let slot = self.selected?;
+        let primary = self.primary_action(slot);
+        let cell = layout.cells[slot-FIRST];
+        let mut menu = gear::Dropdown::new(&layout.panel,cell,if primary.is_some() { 2 } else { 1 },MENU_WIDTH);
+        if menu.bounds.y+menu.bounds.h > layout.gold.y {
+            menu.bounds.y = cell.y-menu.bounds.h-3.0*layout.panel.scale;
+        }
+        Some((menu,slot,[primary,Some(ItemAction::Drop)]))
     }
 
     fn move_item(&mut self, connection: &Connection, from: usize, to: usize) {
@@ -365,7 +448,7 @@ impl Bag {
 
     fn update_split(&mut self, input: &FrameInput, layout: &BagLayout, connection: &Connection) {
         if clicked(input,layout.close) { self.hide(); return; }
-        if input.keys_pressed.contains(&KeyCode::Escape) || clicked(input,layout.discard) {
+        if input.keys_pressed.contains(&KeyCode::Escape) || clicked(input,layout.cancel) {
             self.reset_selection();
             return;
         }
@@ -403,7 +486,7 @@ impl Bag {
     fn update_gold(&mut self, input: &FrameInput, layout: &BagLayout, connection: &Connection,
                    tile: Option<Tile>, gold: Option<i32>) {
         if clicked(input,layout.close) { self.hide(); return; }
-        if input.keys_pressed.contains(&KeyCode::Escape) || clicked(input,layout.discard) {
+        if input.keys_pressed.contains(&KeyCode::Escape) || clicked(input,layout.cancel) {
             self.gold_drop = None;
             self.notice.clear();
             return;
@@ -423,7 +506,7 @@ impl Bag {
                 n
             }
             GoldDrop::Confirm(n) => {
-                if !clicked(input,layout.panel.rect(332.0,210.0,132.0,38.0)) { return; }
+                if !clicked(input,layout.panel.rect(PADDING,210.0,132.0,38.0)) { return; }
                 *n
             }
         };
@@ -442,10 +525,18 @@ impl Bag {
         }
     }
 
+    fn drop_item(&mut self, connection: &Connection, tile: Option<Tile>, slot: usize) {
+        self.reset_selection();
+        if let Some(pos) = tile {
+            if let Err(e) = connection.send(format!("QpfE {} {} 0 {}",
+                number(pos.x),number(pos.y),number(slot as i32))) { self.notice = e; }
+        } else { self.notice = "请站稳后再丢弃".into(); }
+    }
+
     pub fn update(&mut self, input: &FrameInput, connection: &Connection,
                   tile: Option<Tile>, gold: Option<i32>) -> bool {
         let key = |k| input.keys_pressed.contains(&k);
-        let layout = BagLayout::new(&self.frame);
+        let layout = BagLayout::new(self);
         if self.split.is_some() {
             self.update_split(input,&layout,connection);
             return true;
@@ -454,11 +545,26 @@ impl Bag {
             self.update_gold(input,&layout,connection,tile,gold);
             return true;
         }
-        if self.frame.drag(input,layout.panel.bounds,layout.panel.scale) { return true; }
+        if !self.gear.open && self.frame.drag(input,layout.panel.bounds,layout.panel.scale) { return true; }
         if clicked(input,layout.close) || key(KeyCode::Escape) {
-            if key(KeyCode::Escape) && (self.confirm || self.dropping || self.targeting.is_some()) { self.reset_selection(); }
+            if key(KeyCode::Escape) && (self.menu_open || self.targeting.is_some()) { self.reset_selection(); }
             else { self.hide(); }
             return true;
+        }
+        if let Some((menu,slot,actions)) = self.item_menu(&layout) {
+            if input.right.pressed {
+                self.reset_selection();
+                return true;
+            }
+            if input.left.pressed {
+                self.menu_open = false;
+                for (i,action) in actions.into_iter().flatten().enumerate() {
+                    if !clicked(input,menu.row(i)) { continue; }
+                    self.run_action(action,slot,connection,tile);
+                    return true;
+                }
+                self.reset_selection();
+            }
         }
         if clicked(input,layout.gold) {
             self.reset_selection();
@@ -467,191 +573,327 @@ impl Bag {
             } else { self.notice = "暂无可丢弃的金币".into(); }
             return true;
         }
-        if !input.left.down && !input.left.released { self.drag = None; }
-        let capture = self.drag.is_some() || layout.panel.bounds.contains(input.position.into());
+        let capture = layout.panel.bounds.contains(input.position.into());
         let hovered = layout.slot_at(input.position);
         let shift = input.keys_down.contains(&KeyCode::LeftShift) || input.keys_down.contains(&KeyCode::RightShift);
         if let Some(slot) = hovered {
-            if input.left.pressed || input.right.pressed {
+            if input.left.pressed {
                 self.reset_selection();
                 if self.slots[slot].is_some() {
                     self.selected = Some(slot);
-                    if input.left.pressed { self.drag = Some((slot, input.position.into(),shift)); }
+                    self.gear.view.reset();
+                    if input.left.released { self.menu_open = true; }
+                    else { self.drag = Some((slot,input.position.into(),shift,0)); }
+                    self.pet_gear.reset();
                 }
-            }
-        }
-        if input.left.released {
-            if let Some((a,start,split)) = self.drag.take() {
-                if let Some(b) = hovered.filter(|&b| a != b) {
-                    if split || shift {
-                        let Some(item) = &self.slots[a] else { return true };
-                        match &self.slots[b] {
-                            Some(target) if !item.can_merge(target) =>
-                                self.notice = "只能合并同种已鉴定的可堆叠物品".into(),
-                            None if item.count < 2 => self.notice = "物品数量不足，无法拆分".into(),
-                            _ => self.split = Some(Split { from: a, to: b, amount: Edit::default() }),
-                        }
-                    } else { self.move_item(connection,a,b); }
-                    return true;
-                } else if start.distance_squared(input.position.into()) >= 16.0 && !layout.panel.bounds.contains(input.position.into()) {
-                    if let Some(i) = Self::quick_hit(input.position) { self.shortcuts[i] = Some(a); }
-                }
-            }
-        }
-        if let Some(slot) = self.selected {
-            let right = input.right.pressed && hovered == Some(slot);
-            if self.dropping {
-                if clicked(input,layout.discard) {
-                    self.dropping = false;
-                    self.notice.clear();
-                } else if clicked(input,layout.action) {
-                    self.reset_selection();
-                    if let Some(pos) = tile {
-                        if let Err(e) = connection.send(format!("QpfE {} {} 0 {}",
-                            number(pos.x),number(pos.y),number(slot as i32))) { self.notice = e; }
-                    } else { self.notice = "请站稳后再丢弃".into(); }
-                }
-                return capture;
-            }
-            if !self.confirm && self.targeting.is_none() && clicked(input,layout.discard) {
-                if let Some(item) = &self.slots[slot] {
-                    self.dropping = true;
-                    self.notice = if item.destroyed_on_drop() {
-                        format!("丢弃后将销毁全部 {} 件，无法拾回！",item.count)
-                    } else {
-                        format!("整组丢弃 {} 件，其他人也能拾取！",item.count)
-                    };
-                }
-                return true;
-            }
-            if self.targeting.is_none() && (right || clicked(input,layout.action)) {
-                if let Some(to) = self.equip_target(slot) {
-                    self.move_item(connection,slot,to);
-                    return true;
-                }
-                if let Some(pos) = tile {
-                    if self.confirm {
-                        self.reset_selection();
-                        if let Err(e) = connection.send(format!("iVfo {} {} {} 0",
-                            number(pos.x),number(pos.y),number(slot as i32))) { self.notice = e; }
-                    } else {
-                        match connection.send("as".into()) {
-                            Ok(()) => {
-                                self.targeting = Some(get_time());
-                                self.notice = "正在获取使用目标".into();
-                            }
-                            Err(e) => self.notice = e,
-                        }
-                    }
-                } else { self.notice = "请停下后再使用".into(); }
             }
         }
         capture
     }
 
+    fn paired_slot(slot: usize) -> Option<usize> {
+        match slot {
+            2 => Some(3), 3 => Some(2),
+            5 => Some(6), 6 => Some(5),
+            _ => None,
+        }
+    }
+
+    fn pet_move_line(owner: usize, from: usize, to: usize) -> String {
+        let who = |i| if i < FIRST { owner } else { 0 };
+        format!("Cpa {} {} {} {}",who(from),number(from as i32),who(to),number(to as i32))
+    }
+
+    fn move_pet_item(&mut self, connection: &Connection, owner: usize, from: usize, to: usize) {
+        self.reset_selection();
+        self.pet_gear.reset();
+        if let Err(e) = connection.send(Self::pet_move_line(owner,from,to)) { self.notice = e; }
+    }
+
+    fn gear_to_bag(&self, from: usize, preferred: Option<usize>, pet: Option<&Pets>) -> Result<usize,&'static str> {
+        if let Some(i) = preferred {
+            let Some(item) = &self.slots[i] else { return Ok(i) };
+            let first = match from { 3 => 2, 6 => 5, _ => from };
+            if let Some(pets) = pet {
+                if item.matches_pet_slot(from) {
+                    return item.can_equip_pet(pets,from).then_some(i).ok_or("无法替换");
+                }
+            } else if item.equipment() == Some(first) {
+                return match self.drag_equip_target(i,from) {
+                    Some(target) if target == from => Ok(i),
+                    _ => Err("无法替换"),
+                };
+            }
+        }
+        (FIRST..END).find(|&i| self.slots[i].is_none()).ok_or("背包已满，无法解除装备")
+    }
+
+    fn drag_equip_target(&self, from: usize, to: usize) -> Option<usize> {
+        let item = self.slots[from].as_ref()?;
+        let first = match to { 3 => 2, 6 => 5, _ => to };
+        if item.flags & 0x88 != 0x88 || item.equipment() != Some(first) { return None; }
+        if matches!(first,2 | 5) {
+            let other = first + usize::from(to == first);
+            if let Some(existing) = &self.slots[other] {
+                let redirect = match &self.slots[to] {
+                    Some(target) => first == 2 && !item.two_handed && (item.kind == 7) != (target.kind == 7),
+                    None if first == 2 => item.two_handed || existing.two_handed || (item.kind == 7) == (existing.kind == 7),
+                    None => item.kind == existing.kind,
+                };
+                if redirect { return Some(other); }
+            }
+        }
+        Some(to)
+    }
+
+    pub(super) fn update_drag(&mut self, input: &FrameInput, connection: &Connection, tile: Option<Tile>, zone: DropZone, pets: &Pets) {
+        let Some((from,start,split,owner)) = self.drag else { return };
+        let pet = owner != 0;
+        if input.left.pressed || input.right.pressed || input.keys_pressed.contains(&KeyCode::Escape) ||
+            (!input.left.down && !input.left.released) || self.equipped(owner,from).is_none() ||
+            (pet && (pets.equipment_slot() != Some(owner-1) || self.pet_gear.owner != owner)) {
+            self.reset_selection();
+            return;
+        }
+        self.drop_zone = Some(zone);
+        if !input.left.released { return; }
+        self.drag = None;
+        self.drop_zone = None;
+        let moved = start.distance_squared(input.position.into()) >= 16.0;
+        let bag_slot = BagLayout::new(self).slot_at(input.position);
+        let gear_slot = if zone == DropZone::Pet {
+            self.pet_gear.hit(&pets.gear_layout(),input.position)
+        } else { self.gear.view.hit(&self.panel_layout(true),input.position) };
+        if from < FIRST {
+            self.reset_selection();
+            let same_panel = zone == if pet { DropZone::Pet } else { DropZone::Gear };
+            if !moved && same_panel && gear_slot == Some(from) {
+                self.select_slot(pet,Some(from));
+            } else if moved && zone == DropZone::Bag {
+                match self.gear_to_bag(from,bag_slot,pet.then_some(pets)) {
+                    Ok(to) if pet => self.move_pet_item(connection,owner,from,to),
+                    Ok(to) => self.move_item(connection,from,to),
+                    Err(reason) => self.notice = reason.into(),
+                }
+            } else if moved && same_panel && pet {
+                if matches!(from,3 | 4) && gear_slot == Some(7-from) {
+                    self.move_pet_item(connection,owner,from,7-from);
+                }
+            } else if moved && same_panel {
+                if let Some(to) = Self::paired_slot(from).filter(|&i| gear_slot == Some(i)) {
+                    self.move_item(connection,from,to);
+                }
+            }
+            return;
+        }
+        if !moved {
+            self.menu_open = zone == DropZone::Bag && bag_slot == Some(from);
+            return;
+        }
+        match zone {
+            DropZone::Bag => {
+                let Some(to) = bag_slot.filter(|&i| i != from) else { return };
+                if split || input.keys_down.contains(&KeyCode::LeftShift) || input.keys_down.contains(&KeyCode::RightShift) {
+                    let Some(item) = &self.slots[from] else { return };
+                    match &self.slots[to] {
+                        Some(target) if !item.can_merge(target) =>
+                            self.notice = "只能合并同种已鉴定的可堆叠物品".into(),
+                        None if item.count < 2 => self.notice = "物品数量不足，无法拆分".into(),
+                        _ => self.split = Some(Split { from, to, amount: Edit::default() }),
+                    }
+                } else { self.move_item(connection,from,to); }
+            }
+            DropZone::Gear => {
+                if let Some(to) = gear_slot.and_then(|i| self.drag_equip_target(from,i)) {
+                    self.move_item(connection,from,to);
+                } else { self.reset_selection(); }
+            }
+            DropZone::Pet => {
+                let owner = self.pet_gear.owner;
+                if let Some(to) = gear_slot.filter(|&i| pets.equipment_slot().map(|n| n+1) == Some(owner)
+                    && self.slots[from].as_ref().is_some_and(|item| item.can_equip_pet(pets,i))) {
+                    self.move_pet_item(connection,owner,from,to);
+                } else { self.reset_selection(); }
+            }
+            DropZone::Quick => {
+                if let Some(i) = Self::quick_hit(input.position) { self.shortcuts[i] = Some(from); }
+                self.reset_selection();
+            }
+            DropZone::Ground => self.drop_item(connection,tile,from),
+            DropZone::Blocked => self.reset_selection(),
+        }
+    }
+
     pub fn draw(&self, ui: &Ui, gold: Option<i32>) {
         if !self.open { return; }
-        let layout = BagLayout::new(&self.frame);
+        let layout = BagLayout::new(self);
         let p = layout.panel.bounds;
         let s = layout.panel.scale;
         let font = |size| layout.panel.font_size(size);
         let hovered = if ui.interactive { layout.slot_at(mouse_position()) } else { None };
         let used = self.slots[FIRST..].iter().flatten().count();
         self.frame.draw(ui,p,s,&format!("背包    {used} / 20"),0.0);
-        let target = self.selected.filter(|&i| i >= FIRST).and_then(|i| self.equip_target(i));
-        for (index,&r) in layout.cells.iter().enumerate() {
-            let i = FIRST+index;
-            let hover = hovered == Some(i);
-            let border = if self.split.as_ref().is_some_and(|split| split.to == i) { SKYBLUE }
-                else if self.selected == Some(i) { GOLD }
-                else if hover { SKYBLUE } else { DARKGRAY };
-            draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(8,15,24,255));
-            draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*s,border);
-            let Some(item) = &self.slots[i] else { continue };
-            self.draw_item(ui,item,r,&layout.panel);
-        }
-        let balance = gold.map_or_else(|| "—".into(),|n| n.to_string());
-        ui.label(&format!("金币  {balance}"),p.x+PADDING*s,layout.gold.y+25.0*s,font(18),GOLD);
-        if !self.editing_quantity() { ui.button_sized(layout.gold,"丢弃金币",false,font(17)); }
-        let x = layout.details.x;
-        let mut bottom = layout.details.y+layout.details.h;
-        if !self.notice.is_empty() {
-            for line in ui.wrap(&self.notice,layout.details.w,font(16)).iter().rev() {
-                ui.label(line,x,bottom,font(16),GOLD);
-                bottom -= 21.0*s;
+        if !self.editing_quantity() {
+            for (index,&r) in layout.cells.iter().enumerate() {
+                let i = FIRST+index;
+                let hover = hovered == Some(i);
+                let border = if self.selected == Some(i) { GOLD }
+                    else if hover { SKYBLUE } else { DARKGRAY };
+                draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(8,15,24,255));
+                draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*s,border);
+                let Some(item) = &self.slots[i] else { continue };
+                self.draw_item(ui,item,r,&layout.panel);
             }
-        }
-        let first_line = layout.details.y + 19.0*s;
-        let size = font(18);
-        if let Some(split) = &self.split {
-            let Some(item) = &self.slots[split.from] else { return };
-            let action = if let Some(target) = &self.slots[split.to] {
-                ui.label_fmt(format_args!("合并  {:.13}",item.name),x,first_line,font(20),WHITE);
-                ui.label_fmt(format_args!("目标已有 {} 个，输入 1 至 {}",target.count,item.count),
-                    x,first_line+32.0*s,size,LIGHTGRAY);
-                ui.label("目标空间不足时只合并可容纳的数量。",x,p.y+204.0*s,font(16),LIGHTGRAY);
-                ui.label("任一组已满时，可能交换整组。",x,p.y+231.0*s,font(16),ORANGE);
-                "确认合并"
+            ui.button_sized(layout.gold,"丢弃金币",false,font(17));
+            let x = p.x+PADDING*s;
+            if self.notice.is_empty() {
+                let balance = gold.map_or_else(|| "—".into(),|n| n.to_string());
+                ui.label(&format!("金币  {balance}"),x,layout.gold.y+25.0*s,font(18),GOLD);
             } else {
-                ui.label_fmt(format_args!("拆分  {:.13}",item.name),x,first_line,font(20),WHITE);
-                ui.label_fmt(format_args!("共有 {} 个，输入 1 至 {}",item.count,item.count-1),
-                    x,first_line+32.0*s,size,LIGHTGRAY);
-                "确认拆分"
-            };
-            split.amount.draw(ui,layout.panel.rect(384.0,132.0,174.0,42.0),true,false);
-            ui.button_sized(layout.adjust(false),"-",false,font(22));
-            ui.button_sized(layout.adjust(true),"+",false,font(22));
-            ui.button_sized(layout.action,action,true,font(20));
-            ui.button_sized(layout.discard,"取消",false,font(20));
-            return;
-        }
-        if let Some(step) = &self.gold_drop {
-            match step {
-                GoldDrop::Input(edit) => {
-                    ui.label("输入丢弃金额",x,first_line,font(20),WHITE);
-                    edit.draw(ui,layout.panel.rect(332.0,110.0,260.0,42.0),true,false);
-                    ui.button_sized(layout.action,"下一步",false,font(20));
+                let button = layout.gold;
+                let lines = ui.wrap(&self.notice,button.x-x-6.0*s,font(15));
+                for (i,line) in lines.iter().take(2).enumerate() {
+                    ui.label(line,x,button.y+(16.0+i as f32*18.0)*s,font(15),GOLD);
                 }
-                GoldDrop::Confirm(amount) => {
-                    ui.label(&format!("确认丢弃 {amount} 金币？"),x,first_line,font(20),GOLD);
-                    ui.label("其他玩家也可以拾取。",x,first_line+36.0*s,size,WHITE);
-                    ui.button_sized(layout.panel.rect(332.0,210.0,132.0,38.0),"确认丢弃",true,font(20));
-                }
-            }
-            ui.button_sized(layout.discard,"取消",false,font(20));
-            return;
-        }
-        if let Some(item) = self.selected.and_then(|i| self.slots[i].as_ref()) {
-            let summary = if target.is_some() { format!("等级 {}    {}",item.level,item.equipment_hint()) }
-                else { format!("等级 {}    数量 {}",item.level,item.count) };
-            let lines = [item.name.as_str(),summary.as_str(),item.detail.trim()].into_iter()
-                .flat_map(|text| ui.wrapped_lines(text,layout.details.w,size));
-            for (i,line) in lines.enumerate() {
-                let y = first_line + i as f32*21.0*s;
-                if y > bottom { break; }
-                ui.label(line,x,y,size,if i == 0 { GOLD } else { WHITE });
-            }
-            if self.dropping {
-                ui.button_sized(layout.discard,"取消",false,font(20));
-                ui.button_sized(layout.action,if item.destroyed_on_drop() { "确认销毁" } else { "确认丢弃" },true,font(20));
-            } else if self.targeting.is_none() {
-                if !self.confirm { ui.button_sized(layout.discard,"丢弃",false,font(20)); }
-                let action = if let Some(to) = target {
-                    if self.slots[to].is_some() { "替换装备" } else { "装备" }
-                } else if self.confirm { "确认使用" } else { "对自己使用" };
-                ui.button_sized(layout.action,action,self.confirm,font(21));
             }
         } else {
-            ui.label("选择物品查看详情",x,first_line,font(19),SKYBLUE);
-            for (i,text) in BAG_HINTS.into_iter().enumerate() {
-                ui.label(text,x,first_line+(32.0+i as f32*28.0)*s,font(17),LIGHTGRAY);
+            let x = layout.details.x;
+            let mut bottom = layout.details.y+layout.details.h;
+            if !self.notice.is_empty() {
+                for line in ui.wrap(&self.notice,layout.details.w,font(16)).iter().rev() {
+                    ui.label(line,x,bottom,font(16),GOLD);
+                    bottom -= 21.0*s;
+                }
+            }
+            let first_line = layout.details.y + 19.0*s;
+            let size = font(18);
+            if let Some(split) = &self.split {
+                let Some(item) = &self.slots[split.from] else { return };
+                let action = if let Some(target) = &self.slots[split.to] {
+                    ui.label_fmt(format_args!("合并  {:.13}",item.name),x,first_line,font(20),WHITE);
+                    ui.label_fmt(format_args!("目标已有 {} 个，输入 1 至 {}",target.count,item.count),
+                        x,first_line+32.0*s,size,LIGHTGRAY);
+                    ui.label("空间不足时只合并可容纳的数量。",x,p.y+204.0*s,font(16),LIGHTGRAY);
+                    ui.label("任一组已满时，可能交换整组。",x,p.y+231.0*s,font(16),ORANGE);
+                    "确认合并"
+                } else {
+                    ui.label_fmt(format_args!("拆分  {:.13}",item.name),x,first_line,font(20),WHITE);
+                    ui.label_fmt(format_args!("共有 {} 个，输入 1 至 {}",item.count,item.count-1),
+                        x,first_line+32.0*s,size,LIGHTGRAY);
+                    "确认拆分"
+                };
+                split.amount.draw(ui,layout.panel.rect(72.0,132.0,188.0,42.0),true,false);
+                ui.button_sized(layout.adjust(false),"-",false,font(22));
+                ui.button_sized(layout.adjust(true),"+",false,font(22));
+                ui.button_sized(layout.action,action,true,font(20));
+                ui.button_sized(layout.cancel,"取消",false,font(20));
+                return;
+            }
+            if let Some(step) = &self.gold_drop {
+                let balance = gold.map_or_else(|| "—".into(),|n| n.to_string());
+                ui.label(&format!("金币  {balance}"),x,p.y+182.0*s,size,GOLD);
+                match step {
+                    GoldDrop::Input(edit) => {
+                        ui.label("输入丢弃金额",x,first_line,font(20),WHITE);
+                        edit.draw(ui,layout.panel.rect(PADDING,110.0,260.0,42.0),true,false);
+                        ui.button_sized(layout.action,"下一步",false,font(20));
+                    }
+                    GoldDrop::Confirm(amount) => {
+                        ui.label(&format!("确认丢弃 {amount} 金币？"),x,first_line,font(20),GOLD);
+                        ui.label("其他玩家也可以拾取。",x,first_line+36.0*s,size,WHITE);
+                        ui.button_sized(layout.panel.rect(PADDING,210.0,132.0,38.0),"确认丢弃",true,font(20));
+                    }
+                }
+                ui.button_sized(layout.cancel,"取消",false,font(20));
+                return;
             }
         }
-        if let Some((slot, start, _)) = self.drag {
+        if let Some((menu,slot,actions)) = self.item_menu(&layout) {
+            ui.flush_text();
+            let r = menu.bounds;
+            draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(15,27,39,255));
+            for (i,action) in actions.into_iter().flatten().enumerate() {
+                let row = menu.row(i);
+                if ui.interactive && row.contains(mouse_position().into()) {
+                    draw_rectangle(row.x,row.y,row.w,row.h,Color::from_rgba(43,84,118,255));
+                }
+                let (label,color) = match action {
+                    ItemAction::Use => ("使用",GOLD),
+                    ItemAction::Equip(to) if self.slots[to].is_some() => ("替换",GOLD),
+                    ItemAction::Equip(_) => ("装备",GOLD),
+                    ItemAction::Drop if self.slots[slot].as_ref().is_some_and(|item| item.flags & 0x20 != 0) =>
+                        ("丢弃（销毁）",ORANGE),
+                    ItemAction::Drop => ("丢弃",WHITE),
+                };
+                ui.label(label,row.x+8.0*s,row.y+row.h*0.5+font(16) as f32/3.0,font(16),color);
+            }
+            draw_rectangle_lines(r.x,r.y,r.w,r.h,2.0*s,SKYBLUE);
+        }
+    }
+
+    pub(super) fn draw_drag(&self, ui: &Ui, pets: &Pets) {
+        let Some((slot,start,_,owner)) = self.drag else { return };
+        let panel = if owner != 0 { pets.gear_layout() } else { self.panel_layout(slot < FIRST) };
+        let s = panel.scale;
+        let font = |n| panel.font_size(n);
+        {
             let mouse = Vec2::from(mouse_position());
             if mouse.distance_squared(start) < 16.0 { return; }
-            let Some(item) = &self.slots[slot] else { return };
+            let Some(item) = self.equipped(owner,slot) else { return };
             ui.flush_text();
+            if self.drop_zone == Some(DropZone::Pet) && pets.equipping() {
+                let gear = pets.gear_layout();
+                let target = self.pet_gear.hit(&gear,mouse_position());
+                for i in 0..5 {
+                    let valid = if owner != 0 {
+                        if !matches!(slot,3 | 4) || i != 7-slot { continue; }
+                        true
+                    } else if slot >= FIRST { item.can_equip_pet(pets,i) } else { continue };
+                    let r = self.pet_gear.cell(&gear,i);
+                    let hover = target == Some(i);
+                    let color = if !valid { RED } else if hover { GOLD } else { GREEN };
+                    draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*gear.scale,color);
+                    if hover && valid {
+                        let label = "装备";
+                        ui.label(label,mouse.x-ui.width(label,font(18))*0.5,mouse.y-18.0*s,font(18),GOLD);
+                    }
+                }
+            } else if slot >= FIRST && self.gear.open && self.drop_zone == Some(DropZone::Gear) {
+                let gear = self.panel_layout(true);
+                for i in 0..FIRST {
+                    let r = self.gear.view.cell(&gear,i);
+                    let color = if self.drag_equip_target(slot,i).is_some() { GREEN } else { RED };
+                    draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*s,color);
+                }
+                if let Some(to) = self.gear.view.hit(&gear,mouse_position()).and_then(|i| self.drag_equip_target(slot,i)) {
+                    let r = self.gear.view.cell(&gear,to);
+                    draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*s,GOLD);
+                    let label = "装备";
+                    ui.label(label,mouse.x-ui.width(label,font(18))*0.5,mouse.y-18.0*s,font(18),GOLD);
+                }
+            } else if let Some(to) = Self::paired_slot(slot).filter(|_| owner == 0 && self.drop_zone == Some(DropZone::Gear)) {
+                let r = self.gear.view.cell(&panel,to);
+                draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*s,GREEN);
+                if r.contains(mouse) {
+                    let label = "装备";
+                    ui.label(label,mouse.x-ui.width(label,font(18))*0.5,mouse.y-18.0*s,font(18),GOLD);
+                }
+            } else if slot < FIRST && self.drop_zone == Some(DropZone::Bag) {
+                let layout = BagLayout::new(self);
+                let (label,color) = match self.gear_to_bag(slot,layout.slot_at(mouse_position()),(owner != 0).then_some(pets)) {
+                    Ok(i) => {
+                        let r = layout.cells[i-FIRST];
+                        draw_rectangle_lines(r.x,r.y,r.w,r.h,3.0*s,GREEN);
+                        ("解除装备",GOLD)
+                    }
+                    Err(reason) => (reason,RED),
+                };
+                ui.label(label,mouse.x-ui.width(label,font(18))*0.5,mouse.y-18.0*s,font(18),color);
+            } else if slot >= FIRST && self.drop_zone == Some(DropZone::Ground) {
+                let label = if item.flags & 0x20 != 0 { "松开丢弃（销毁）" } else { "松开丢弃" };
+                let x = (mouse.x-ui.width(label,font(18))*0.5).clamp(0.0,(screen_width()-ui.width(label,font(18))).max(0.0));
+                ui.label(label,x,mouse.y-18.0*s,font(18),ORANGE);
+            }
             let center = mouse + vec2(12.0, 12.0)*s;
             if let Some(icon) = item.icon.and_then(|k| self.icons.get(k)) {
                 let size = icon.texture.size();

@@ -13,24 +13,6 @@ const CHANNELS: [(&str, &str); 5] = [
 ];
 const BUTTONS: [(i32, &str); 6] = [(16,"上一页"), (32,"下一页"), (4,"是"), (8,"否"), (1,"确定"), (2,"取消")];
 
-fn lines(text: &str, width: usize) -> Vec<String> {
-    let mut output = Vec::new();
-    for line in text.split('\n') {
-        let mut part = String::new();
-        let mut used = 0;
-        for c in line.chars() {
-            let size = if c.is_ascii() { 1 } else { 2 };
-            if used + size > width {
-                output.push(std::mem::take(&mut part));
-                used = 0;
-            }
-            used += size;
-            part.push(c);
-        }
-        output.push(part);
-    }
-    output
-}
 
 struct Dialog {
     trade: Option<Trade>,
@@ -185,14 +167,17 @@ impl Dialog {
     }
 
     fn track(p: Rect, count: usize) -> Rect {
-        Rect::new(p.x+p.w-14.0,p.y+CONTENT_TOP,8.0,count as f32*25.0)
+        Rect::new(p.x+p.w-PADDING-8.0,p.y+CONTENT_TOP,8.0,count as f32*25.0)
     }
 
-    fn body_lines(&self) -> (Vec<String>, usize) {
+    fn body_lines(&self) -> (Vec<crate::ui::ItemLine>, usize) {
         if self.grid().is_some() { return (Vec::new(),1); }
         let p = self.panel();
         let height = p.h-CONTENT_TOP-PADDING-self.footer()-self.choice_rows() as f32*38.0;
-        (lines(self.body.trim(), ((p.w-2.0*PADDING)/11.0) as usize), (height/25.0).max(1.0) as usize)
+        let width = p.w-2.0*PADDING-12.0;
+        let rows = crate::ui::ItemLine::wrap(self.body.trim(),false,width,
+            |s| if s.is_ascii() { 11.0 } else { 22.0 });
+        (rows, (height/25.0).max(1.0) as usize)
     }
 
     fn update(&mut self, input: &FrameInput) -> Option<(i32, usize)> {
@@ -205,6 +190,7 @@ impl Dialog {
         if input.wheel.1 < 0.0 || key(KeyCode::Down) { self.scroll += 1; }
         if input.wheel.1 > 0.0 || key(KeyCode::Up) { self.scroll = self.scroll.saturating_sub(1); }
         self.scroll = crate::ui::scroll_to(input,Self::track(p,count),max).unwrap_or(self.scroll.min(max));
+        if key(KeyCode::Escape) && self.trade.as_mut().is_some_and(Trade::clear_selection) { return None; }
         if key(KeyCode::Escape) || clicked(input, WindowFrame::close(p,1.0))
             || (self.buttons.is_empty() && self.options.is_empty() && key(KeyCode::Enter)) {
             if self.trade.is_some() { return Some((-1,0)); }
@@ -213,13 +199,30 @@ impl Dialog {
         }
         let capacity = self.capacity();
         let last = self.options.len().saturating_sub(1)/capacity;
+        let old_page = self.page;
         self.page = self.page.min(last);
-        if self.grid().is_some() {
+        let grid = self.grid();
+        if grid.is_some() {
             self.page = self.page.saturating_add_signed(crate::ui::page_step(input,0)).min(last);
         }
-        if self.page > 0 && clicked(input,self.turn(false)) { self.page -= 1; return None; }
-        if self.page < last && clicked(input,self.turn(true)) { self.page += 1; return None; }
+        if self.page > 0 && clicked(input,self.turn(false)) { self.page -= 1; }
+        else if self.page < last && clicked(input,self.turn(true)) { self.page += 1; }
+        if self.page != old_page {
+            if let Some(trade) = &mut self.trade { trade.clear_selection(); }
+            return None;
+        }
         let start = self.page*capacity;
+        if let (Some(grid),Some(trade)) = (grid,&mut self.trade) {
+            if input.left.pressed {
+                if let Some(action) = trade.menu(grid,start).and_then(|m| m.click(input.position.into())) {
+                    return Some(action);
+                }
+            }
+            if input.right.pressed || (input.left.pressed && !(0..capacity.min(self.options.len()-start))
+                .any(|i| clicked(input,grid.cell(i)))) {
+                trade.clear_selection();
+            }
+        }
         for i in 0..capacity.min(self.options.len()-start) {
             if clicked(input, self.choice(i)) { return Some((0, start+i+1)); }
         }
@@ -242,7 +245,7 @@ impl Dialog {
         if rows.len() > count { ui.label("滚轮翻阅",p.x+p.w-132.0,p.y+29.0,17,LIGHTGRAY); }
         ui.scrollbar(Self::track(p,count),self.scroll,count,rows.len());
         for (i, line) in rows.iter().skip(self.scroll).take(count).enumerate() {
-            ui.label(line,p.x+PADDING,p.y+CONTENT_TOP+17.0+i as f32*25.0,20,WHITE);
+            line.draw(ui,p.x+PADDING,p.y+CONTENT_TOP+17.0+i as f32*25.0,20);
         }
         let capacity = self.capacity();
         let start = self.page*capacity;
@@ -259,13 +262,24 @@ impl Dialog {
                 continue;
             }
             let rect = self.choice(i);
-            let label = if self.trade.is_some() { option.clone() } else { format!("{}. {}",start+i+1,option) };
-            if self.sequence == 321 || self.shop.is_some() || self.trade.is_some() {
+            let label = format!("{}. {}",start+i+1,option);
+            if self.sequence == 321 || self.shop.is_some() {
                 ui.button_sized(rect,&label.chars().take(((rect.w-8.0)/16.0) as usize).collect::<String>(),false,16);
             } else { ui.button(rect,&label,false); }
         }
         for (i, (bit, label)) in self.buttons.iter().enumerate() {
             ui.button(self.button(i), label, matches!(*bit,1|32));
+        }
+        if let (Some(grid), Some(trade)) = (grid, &self.trade) {
+            if let Some(menu) = trade.menu(grid,start) {
+                trade.draw_menu(ui,menu);
+            }
+            for (i, price) in self.options.iter().skip(start).take(capacity).enumerate() {
+                if grid.cell(i).contains(mouse_position().into()) {
+                    trade.tooltip(ui,start+i,price);
+                    break;
+                }
+            }
         }
         if let Some(shop) = &self.shop {
             for i in 0..capacity.min(self.options.len().saturating_sub(start)) {
@@ -293,6 +307,11 @@ impl Messages {
     fn next_channel(&mut self) { self.channel = (self.channel+1)%CHANNELS.len(); }
 
     pub fn modal(&self) -> bool { self.active || self.dialog.is_some() }
+
+    pub(super) fn covers_chat(&self, pos: (f32,f32)) -> bool {
+        self.modal() || (!self.history.is_empty() && get_time()-self.last < 12.0 &&
+            Rect::new(8.0,screen_height()-132.0,(screen_width()-16.0).min(610.0),88.0).contains(pos.into()))
+    }
 
     pub fn change_map(&mut self) {
         self.pending_shop = None;

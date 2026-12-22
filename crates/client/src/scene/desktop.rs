@@ -1,8 +1,8 @@
 use cg_core::{coords::Tile,resources::Resources};
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
-use crate::{audio::{Audio,Channel},input::FrameInput,network::Connection,ui::{Skin,Ui,WindowFrame,clicked}};
-use super::{bag::Bag,pets::Pets,skills::Skills,status::Status,menu_slot};
+use crate::{audio::{Audio,Channel},input::FrameInput,network::Connection,ui::{Skin,Ui,WindowFrame,clicked,CONTENT_TOP,PADDING}};
+use super::{bag::{Bag,DropZone},pets::Pets,skills::Skills,status::Status,menu_slot};
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Panel { Status, Skills, Bag, Pets, Gear, Album }
@@ -85,7 +85,7 @@ impl Desktop {
             Panel::Status => self.status.bounds(),
             Panel::Skills => self.skills.bounds(),
             Panel::Bag => self.bag.bounds(),
-            Panel::Gear => self.bag.gear.layout().bounds,
+            Panel::Gear => self.bag.panel_layout(true).bounds,
             Panel::Pets => self.pets.bounds(),
             Panel::Album => self.album.bounds(),
         }
@@ -143,12 +143,12 @@ impl Desktop {
 
     fn settings_rect(&self) -> Rect {
         let bottom = Self::option(Rect::new(0.0,0.0,406.0,0.0),6);
-        let height = bottom.y + bottom.h + 20.0 + if self.note.is_empty() { 0.0 } else { 26.0 };
+        let height = bottom.y + bottom.h + PADDING + if self.note.is_empty() { 0.0 } else { 26.0 };
         self.frame.place(Rect::new((screen_width()-406.0)*0.5,(screen_height()-height)*0.5,406.0,height))
     }
 
     fn option(p: Rect,i: usize) -> Rect {
-        Rect::new(p.x+20.0,p.y+64.0+42.0*i as f32,p.w-40.0,34.0)
+        Rect::new(p.x+PADDING,p.y+CONTENT_TOP+42.0*i as f32,p.w-2.0*PADDING,34.0)
     }
 
     fn volume_button(p: Rect, plus: bool) -> Rect {
@@ -201,7 +201,8 @@ impl Desktop {
     }
 
     pub fn update(&mut self,input:&FrameInput,connection:&Connection,resources:&mut Resources,
-                  tile:Option<Tile>,audio:&mut Audio,show_stats:&mut bool,minimap:&mut super::world::MiniMap) -> bool {
+                  tile:Option<Tile>,audio:&mut Audio,show_stats:&mut bool,minimap:&mut super::world::MiniMap,
+                  empty_ground: bool) -> bool {
         let key = |k| input.keys_pressed.contains(&k);
         let down = |k| input.keys_down.contains(&k);
         let ctrl = down(KeyCode::LeftControl) || down(KeyCode::RightControl);
@@ -226,11 +227,29 @@ impl Desktop {
         }
         let top = self.order.last().copied();
         let moving = top.is_some_and(|id| self.window(id).grab.is_some());
-        let captured = self.bag.dragging() || self.skills.dragging() || self.pets.dragging() || moving;
+        let captured = self.skills.dragging() || self.pets.dragging() || moving;
         let hit = self.hit(input.position);
+        if self.bag.dragging() {
+            let zone = match hit {
+                Some(Panel::Bag) => DropZone::Bag,
+                Some(Panel::Gear) => DropZone::Gear,
+                Some(Panel::Pets) if self.pets.equipping() => DropZone::Pet,
+                Some(_) => DropZone::Blocked,
+                None if Bag::quick_hit(input.position).is_some() => DropZone::Quick,
+                None if Status::hud_rect().is_some_and(|r| r.contains(input.position.into())) => DropZone::Blocked,
+                None if empty_ground => DropZone::Ground,
+                None => DropZone::Blocked,
+            };
+            self.bag.update_drag(input,connection,tile,zone,&self.pets);
+            return true;
+        }
         if !captured {
             if key(KeyCode::Enter) && !input.left.pressed && !input.right.pressed { return false; }
             if !ctrl && !shift && !down(KeyCode::LeftAlt) && !down(KeyCode::RightAlt) {
+                if let Some(i) = [KeyCode::F1,KeyCode::F2,KeyCode::F3].into_iter().position(|k| key(k)) {
+                    self.bag.quick_input(i,false,connection,tile);
+                    return true;
+                }
                 for (i,k) in KEYS.into_iter().enumerate() {
                     if key(k) {
                         self.held = Some(k);
@@ -256,8 +275,10 @@ impl Desktop {
                     return true;
                 }
                 if clicked(input,menu_slot(8)) { self.settings = true; }
-                if self.bag.quick_input(input) {
-                    self.front(Panel::Bag);
+                if let Some(i) = Bag::quick_hit(input.position) {
+                    if input.left.pressed || input.right.pressed {
+                        self.bag.quick_input(i,input.right.pressed,connection,tile);
+                    }
                 }
                 if input.left.pressed || input.right.pressed || input.wheel.1 != 0.0 { return true; }
             }
@@ -332,12 +353,14 @@ impl Desktop {
             ui.button(Self::option(p,5),"登出游戏",false);
             ui.button(Self::option(p,6),"退出游戏",false);
             if !self.note.is_empty() {
-                ui.label(&self.note,p.x+20.0,p.y+p.h-20.0,17,GOLD);
+                ui.label(&self.note,p.x+PADDING,p.y+p.h-PADDING,17,GOLD);
             }
-        } else if !self.bag.editing_quantity() && !self.bag.dragging() && !is_mouse_button_down(MouseButton::Left) {
+        } else if self.bag.dragging() {
+            self.bag.draw_drag(&ui,&self.pets);
+        } else if !self.bag.editing_quantity() && !is_mouse_button_down(MouseButton::Left) {
             match hit {
                 Some(Panel::Bag) => self.bag.tooltip(&ui),
-                Some(Panel::Gear) => self.bag.gear_tooltip(&ui,&self.bag.gear.layout(),false),
+                Some(Panel::Gear) => self.bag.gear_tooltip(&ui,&self.bag.panel_layout(true),false),
                 Some(Panel::Skills) => self.skills.tooltip(&ui),
                 Some(Panel::Pets) => self.pets.tooltip(&ui,&self.bag),
                 _ => {}

@@ -373,7 +373,11 @@ impl Login {
                     log::warn!("Invalid skill packet {op}");
                 }
             }
-            "rU" | "vWpn" | "LY" | "iKe" => {
+            "LY" => {
+                let tile = self.world.as_ref().filter(|_| !self.battle.active).and_then(|world| world.stationary_tile());
+                self.desktop.bag.use_on_self(connection,tile);
+            }
+            "rU" | "vWpn" | "iKe" => {
                 if matches!(op,"rU" | "vWpn") { self.desktop.skills.inventory_changed(); }
                 if self.desktop.bag.receive(op, rest, resources).is_none() {
                     log::warn!("Invalid inventory packet {op}");
@@ -560,7 +564,9 @@ impl Login {
                 world.minimap.toggle();
                 true
             } else {
-                self.desktop.update(input,connection,resources,world.stationary_tile(),audio,show_stats,&mut world.minimap)
+                let empty_ground = self.desktop.bag.dragging() && !self.messages.covers_chat(input.position)
+                    && world.empty_ground(input.position);
+                self.desktop.update(input,connection,resources,world.stationary_tile(),audio,show_stats,&mut world.minimap,empty_ground)
             };
             step.next("world");
             world.update(dt, input, resources, effects, connection, &mut self.messages, panel_input,

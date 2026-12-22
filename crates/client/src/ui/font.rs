@@ -82,6 +82,10 @@ impl Font {
     }
 
     pub fn draw(&self, text: &str, x: f32, y: f32, size: u16, color: Color) {
+        self.draw_clipped(text,x,y,size,color,None);
+    }
+
+    pub fn draw_clipped(&self, text: &str, x: f32, y: f32, size: u16, color: Color, clip: Option<(f32,f32)>) {
         let dpi = window::dpi_scale();
         let px = (size as f32 * dpi).ceil() as u16;
         let mut atlas = self.0.borrow_mut();
@@ -98,9 +102,16 @@ impl Font {
             };
             pen += atlas.kerning(previous, c, px);
             previous = Some(c);
-            let rect = glyph.rect;
+            let mut rect = glyph.rect;
+            let mut left = x+(pen+glyph.offset.0)/dpi;
+            if let Some((min,max)) = clip {
+                let cut = ((min-left)*dpi).max(0.0);
+                rect.x += cut;
+                left = left.max(min);
+                rect.w = (rect.w-cut).min((max-left)*dpi);
+            }
             if rect.w > 0.0 && rect.h > 0.0 {
-                draw_texture_ex(&atlas.pages[glyph.page], x+(pen+glyph.offset.0)/dpi, y+glyph.offset.1/dpi,
+                draw_texture_ex(&atlas.pages[glyph.page], left, y+glyph.offset.1/dpi,
                     color, DrawTextureParams {
                         source: Some(rect), dest_size: Some(vec2(rect.w/dpi,rect.h/dpi)), ..Default::default()
                     });

@@ -3,7 +3,7 @@ use macroquad::prelude::*;
 
 use super::world::GearPreview;
 use crate::input::FrameInput;
-use crate::ui::{Ui, WindowFrame, clicked, list_selection, page_step};
+use crate::ui::{Ui, WindowFrame, clicked, list_selection, page_step, CONTENT_TOP, PADDING};
 
 const TRIBES: [&str; 11] = ["全部种族","人形系","龙系","不死系","飞行系","昆虫系","植物系","野兽系","特殊系","金属系","其他"];
 const PAGE: usize = 8;
@@ -21,19 +21,19 @@ pub(super) struct Album {
 }
 
 fn row(p: Rect, i: usize) -> Rect {
-    Rect::new(p.x+20.0,p.y+104.0+i as f32*35.0,234.0,31.0)
+    Rect::new(p.x+PADDING,p.y+104.0+i as f32*35.0,234.0,31.0)
 }
 
 fn arrow(p: Rect, category: bool, next: bool) -> Rect {
     let inset = if category { 0.0 } else { 38.0 };
-    Rect::new(p.x+if next { 220.0-inset } else { 20.0+inset },p.y+if category { 60.0 } else { 390.0 },34.0,30.0)
+    Rect::new(p.x+if next { 220.0-inset } else { PADDING+inset },p.y+if category { CONTENT_TOP } else { p.h-PADDING-30.0 },34.0,30.0)
 }
 
 fn jump(p: Rect, next: bool) -> Rect {
-    Rect::new(p.x+if next { 220.0 } else { 20.0 },p.y+390.0,34.0,30.0)
+    Rect::new(p.x+if next { 220.0 } else { PADDING },p.y+p.h-PADDING-30.0,34.0,30.0)
 }
 
-fn filter(p: Rect) -> Rect { Rect::new(p.x+392.0,p.y+60.0,148.0,30.0) }
+fn filter(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-148.0,p.y+CONTENT_TOP,148.0,30.0) }
 
 impl Album {
     pub fn bounds(&self) -> Rect {
@@ -126,7 +126,7 @@ impl Album {
         let p = self.bounds();
         self.frame.draw(ui,p,1.0,"宠物图鉴",0.0);
         let Some(words) = &self.flags else {
-            ui.label("等待服务器同步图鉴",p.x+20.0,p.y+90.0,18,LIGHTGRAY);
+            ui.label("等待服务器同步图鉴",p.x+PADDING,p.y+CONTENT_TOP+22.0,18,LIGHTGRAY);
             return;
         };
         for next in [false,true] {
@@ -135,9 +135,9 @@ impl Album {
                 ui.button(arrow(p,category,next),if next { ">" } else { "<" },false);
             }
         }
-        ui.label(TRIBES[self.tribe],p.x+99.0,p.y+82.0,18,SKYBLUE);
+        ui.label(TRIBES[self.tribe],p.x+99.0,p.y+CONTENT_TOP+22.0,18,SKYBLUE);
         let total: u32 = words.iter().map(|v| v.count_ones()).sum();
-        ui.label_fmt(format_args!("收录 {total}"),p.x+275.0,p.y+82.0,18,GOLD);
+        ui.label_fmt(format_args!("收录 {total}"),p.x+275.0,p.y+CONTENT_TOP+22.0,18,GOLD);
         ui.button(filter(p),"只看已收录",self.collected_only);
         let page = self.selected / PAGE;
         let pages = self.entries.len().div_ceil(PAGE);

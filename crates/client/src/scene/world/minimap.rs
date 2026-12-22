@@ -1,7 +1,7 @@
 use std::{fs, io, path::{Path, PathBuf}};
 use macroquad::prelude::*;
 use cg_core::{coords::Tile, movement::Walker, resources::map::Map};
-use crate::{input::FrameInput, render::texture::upload_rgba, ui::{Ui, WindowFrame, clicked}};
+use crate::{input::FrameInput, render::texture::upload_rgba, ui::{Ui, WindowFrame, clicked, CONTENT_TOP, PADDING}};
 
 const W: usize = 320;
 const H: usize = 240;
@@ -171,9 +171,17 @@ impl MiniMap {
         self.sample_zoom = self.zoom;
     }
 
+    fn map_area(p: Rect) -> Rect {
+        Rect::new(p.x+PADDING,p.y+CONTENT_TOP,W as f32,H as f32)
+    }
+
+    pub(super) fn covers(&self, pos: (f32,f32)) -> bool {
+        self.open && self.bounds().contains(pos.into())
+    }
+
     fn bounds(&self) -> Rect {
-        let width = W as f32+16.0;
-        let mut p = self.frame.place(Rect::new((screen_width()-width-8.0).max(0.0),37.0,width,H as f32+52.0));
+        let width = W as f32+2.0*PADDING;
+        let mut p = self.frame.place(Rect::new((screen_width()-width-8.0).max(0.0),37.0,width,H as f32+CONTENT_TOP+PADDING));
         p.y = p.y.min((screen_height()-p.h-38.0).max(0.0));
         p
     }
@@ -198,7 +206,7 @@ impl MiniMap {
         if clicked(input,WindowFrame::close(p,1.0)) { self.toggle(); return true; }
         if self.frame.drag(input,p,1.0) { return true; }
         let mouse = Vec2::from(input.position);
-        let area = Rect::new(p.x+8.0,p.y+44.0,W as f32,H as f32);
+        let area = Self::map_area(p);
         if input.left.pressed { self.drag = None; }
         if self.drag.is_none() && !p.contains(mouse) { return false; }
         if input.right.pressed && self.center.take().is_some() { self.redraw = true; }
@@ -246,10 +254,11 @@ impl MiniMap {
         let coords = format!("{} , {}",pos.x,pos.y);
         ui.label(&coords,p.x+p.w-56.0-ui.width(&coords,16),p.y+28.0,16,Color::from_rgba(211,220,226,255));
         let Some(texture) = &self.texture else { return };
-        draw_texture(texture,p.x+8.0,p.y+44.0,WHITE);
-        draw_rectangle_lines(p.x+7.0,p.y+43.0,W as f32+2.0,H as f32+2.0,2.0,Color::from_rgba(183,169,137,150));
+        let area = Self::map_area(p);
+        draw_texture(texture,area.x,area.y,WHITE);
+        draw_rectangle_lines(area.x,area.y,area.w,area.h,2.0,Color::from_rgba(183,169,137,150));
         let center = self.center.unwrap_or(pos);
-        let origin = vec2(p.x+8.0+W as f32*0.5,p.y+44.0+H as f32*0.5);
+        let origin = vec2(area.x+area.w*0.5,area.y+area.h*0.5);
         let project = |tile: Tile| {
             let (dx,dy) = (tile.x-center.x,tile.y-center.y);
             origin + vec2((dx+dy) as f32,(dy-dx) as f32*0.75)*self.zoom as f32
