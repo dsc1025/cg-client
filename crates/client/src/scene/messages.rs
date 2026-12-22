@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 mod techshop;
+mod trade;
+use trade::Trade;
 use techshop::{Shop, Selection};
 use macroquad::{miniquad::window, prelude::*};
 use cg_core::coords::Tile;
@@ -31,6 +33,7 @@ fn lines(text: &str, width: usize) -> Vec<String> {
 }
 
 struct Dialog {
+    trade: Option<Trade>,
     shop: Option<Shop>,
     frame: WindowFrame,
     title: String,
@@ -59,6 +62,7 @@ impl Dialog {
         let mut options = Vec::new();
         let mut back_option = None;
         let mut shop = None;
+        let mut trade = None;
         if matches!(kind, 0 | 2) {
             for (bit, label) in BUTTONS {
                 if mask & bit != 0 { buttons.push((bit, label.to_owned())); }
@@ -130,12 +134,17 @@ impl Dialog {
                 options.push("出售".into());
                 body = parts[2].to_owned();
             }
+        } else if matches!((kind, sequence), (6,335) | (7,334)) {
+            let parsed = Trade::parse(kind == 6, &body, gold, &mut title)?;
+            body = parsed.prompt.clone();
+            options = parsed.labels();
+            buttons.push((2,"返回".into()));
+            trade = Some(parsed);
         } else {
             body = "该专用窗口尚未接入。".into();
             if matches!(sequence, 334 | 335) { buttons.push((2, "返回".into())); }
         }
-        if buttons.is_empty() { buttons.push((-1, "关闭".into())); }
-        Some(Self { shop, frame: WindowFrame::default(), title, body, sequence, object, buttons, options, back_option, page: 0, scroll: 0, just_opened: true })
+        Some(Self { trade, shop, frame: WindowFrame::default(), title, body, sequence, object, buttons, options, back_option, page: 0, scroll: 0, just_opened: true })
     }
 
     fn panel(&self) -> Rect {
@@ -146,12 +155,13 @@ impl Dialog {
 
     fn button(&self, i: usize) -> Rect {
         let p = self.panel();
-        let step = ((p.w-2.0*PADDING)/self.buttons.len() as f32).min(118.0);
+        let step = ((p.w-2.0*PADDING)/self.buttons.len().max(1) as f32).min(118.0);
         Rect::new(p.x+p.w*0.5+step*(i as f32-self.buttons.len() as f32*0.5)+3.0, p.y+p.h-PADDING-38.0, step-6.0, 38.0)
     }
 
     fn capacity(&self) -> usize {
-        if self.shop.is_some() && self.panel().h < 360.0 { 4 }
+        if let Some(grid) = self.grid() { return grid.capacity; }
+        if (self.shop.is_some() || self.trade.is_some()) && self.panel().h < 360.0 { 4 }
         else if self.back_option == Some(99) && self.panel().h < 340.0 { 4 } else { 8 }
     }
 
@@ -163,10 +173,15 @@ impl Dialog {
 
     fn choice_rows(&self) -> usize { self.options.len().min(self.capacity()).div_ceil(2) }
 
+    fn footer(&self) -> f32 {
+        if self.buttons.is_empty() && self.options.len() <= self.capacity() { 0.0 } else { 46.0 }
+    }
+
     fn choice(&self, i: usize) -> Rect {
+        if let Some(grid) = self.grid() { return grid.cell(i); }
         let p = self.panel();
         let w = (p.w-2.0*PADDING+5.0)*0.5;
-        Rect::new(p.x+PADDING+(i%2) as f32*w, p.y+p.h-PADDING-46.0-(self.choice_rows()-i/2) as f32*38.0, w-5.0, 34.0)
+        Rect::new(p.x+PADDING+(i%2) as f32*w, p.y+p.h-PADDING-self.footer()-(self.choice_rows()-i/2) as f32*38.0, w-5.0, 34.0)
     }
 
     fn track(p: Rect, count: usize) -> Rect {
@@ -174,8 +189,9 @@ impl Dialog {
     }
 
     fn body_lines(&self) -> (Vec<String>, usize) {
+        if self.grid().is_some() { return (Vec::new(),1); }
         let p = self.panel();
-        let height = p.h-CONTENT_TOP-PADDING-46.0-self.choice_rows() as f32*38.0;
+        let height = p.h-CONTENT_TOP-PADDING-self.footer()-self.choice_rows() as f32*38.0;
         (lines(self.body.trim(), ((p.w-2.0*PADDING)/11.0) as usize), (height/25.0).max(1.0) as usize)
     }
 
@@ -189,13 +205,18 @@ impl Dialog {
         if input.wheel.1 < 0.0 || key(KeyCode::Down) { self.scroll += 1; }
         if input.wheel.1 > 0.0 || key(KeyCode::Up) { self.scroll = self.scroll.saturating_sub(1); }
         self.scroll = crate::ui::scroll_to(input,Self::track(p,count),max).unwrap_or(self.scroll.min(max));
-        if key(KeyCode::Escape) || clicked(input, WindowFrame::close(p,1.0)) {
+        if key(KeyCode::Escape) || clicked(input, WindowFrame::close(p,1.0))
+            || (self.buttons.is_empty() && self.options.is_empty() && key(KeyCode::Enter)) {
+            if self.trade.is_some() { return Some((-1,0)); }
             if let Some(option) = self.back_option { return Some((0,option)); }
             return Some((if self.buttons.iter().any(|b| b.0 == 2) { 2 } else { -1 }, 0));
         }
         let capacity = self.capacity();
         let last = self.options.len().saturating_sub(1)/capacity;
         self.page = self.page.min(last);
+        if self.grid().is_some() {
+            self.page = self.page.saturating_add_signed(crate::ui::page_step(input,0)).min(last);
+        }
         if self.page > 0 && clicked(input,self.turn(false)) { self.page -= 1; return None; }
         if self.page < last && clicked(input,self.turn(true)) { self.page += 1; return None; }
         let start = self.page*capacity;
@@ -207,7 +228,7 @@ impl Dialog {
                 if clicked(input,self.button(i)) { return Some((0,option)); }
                 continue;
             }
-            if clicked(input, self.button(i)) || (key(KeyCode::Enter) && self.options.is_empty()
+            if clicked(input, self.button(i)) || (self.trade.is_none() && key(KeyCode::Enter) && self.options.is_empty()
                 && matches!(*bit, 1 | 32 | -1)) { return Some((*bit, 0)); }
         }
         None
@@ -227,10 +248,19 @@ impl Dialog {
         let start = self.page*capacity;
         if self.page > 0 { ui.button(self.turn(false),"<",false); }
         if start+capacity < self.options.len() { ui.button(self.turn(true),">",false); }
+        let grid = self.grid();
+        if grid.is_some() && self.options.len() > capacity {
+            ui.label_fmt(format_args!("{} / {}",self.page+1,self.options.len().div_ceil(capacity)),
+                p.x+p.w-122.0,p.y+29.0,17,LIGHTGRAY);
+        }
         for (i, option) in self.options.iter().skip(start).take(capacity).enumerate() {
+            if let (Some(grid), Some(trade)) = (grid, &self.trade) {
+                trade.draw_item(ui,start+i,grid.cell(i),option);
+                continue;
+            }
             let rect = self.choice(i);
-            let label = format!("{}. {}",start+i+1,option);
-            if self.sequence == 321 || self.shop.is_some() {
+            let label = if self.trade.is_some() { option.clone() } else { format!("{}. {}",start+i+1,option) };
+            if self.sequence == 321 || self.shop.is_some() || self.trade.is_some() {
                 ui.button_sized(rect,&label.chars().take(((rect.w-8.0)/16.0) as usize).collect::<String>(),false,16);
             } else { ui.button(rect,&label,false); }
         }
@@ -313,15 +343,28 @@ impl Messages {
     fn edit_rect() -> Rect { Rect::new(94.0,screen_height()-84.0,(screen_width()-188.0).max(40.0),42.0) }
     fn send_rect() -> Rect { Rect::new(screen_width()-90.0, screen_height()-84.0, 82.0, 42.0) }
 
-    pub fn update(&mut self, input: &FrameInput, tile: Tile, exit: bool, connection: &Connection) -> bool {
+    pub fn update(&mut self, input: &FrameInput, tile: Tile, exit: bool, connection: &Connection,
+                  resources: &mut cg_core::resources::Resources) -> bool {
         let key = |k| input.keys_pressed.contains(&k);
         if let Some(dialog) = &mut self.dialog {
-            if let Some((button, option)) = dialog.update(input) {
+            let action = dialog.update(input);
+            if let (Some(grid), Some(trade)) = (dialog.grid(), &mut dialog.trade) {
+                trade.prepare(resources,dialog.page*grid.capacity,grid.capacity);
+            }
+            if let Some((mut button, option)) = action {
                 if dialog.shop_local(button, option) { return true; }
+                if dialog.trade_local(button, option) { return true; }
+                let trade = if button == 1 && dialog.trade.is_some() {
+                    let Some(reply) = dialog.trade.as_ref().and_then(Trade::reply) else { return true };
+                    button = 0;
+                    Some(reply)
+                } else { None };
                 if button >= 0 {
                     let mut line = format!("xD {} {} {} {} {}", number(tile.x), number(tile.y),
                         number(dialog.sequence), number(dialog.object), number(button));
-                    if let Some(shop) = &dialog.shop {
+                    if let Some(reply) = trade {
+                        line.push_str(&format!(" {reply}"));
+                    } else if let Some(shop) = &dialog.shop {
                         if button == 0 { line.push_str(&format!(" {}",shop.index(option))); }
                     } else if option != 0 { line.push_str(&format!(" {option}")); }
                     if let Err(error) = connection.send(line) { self.error = error; return true; }

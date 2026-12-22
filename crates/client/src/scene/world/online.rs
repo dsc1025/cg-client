@@ -633,7 +633,7 @@ impl Online {
         let player = self.level.walker.as_ref().ok_or("缺少玩家坐标")?;
         let exit = self.level.map.cell(player.tile).is_some_and(|cell| cell.exit);
         let mut goal = None;
-        let consumed = panel_input || messages.update(input, player.tile, exit, connection)
+        let consumed = panel_input || messages.update(input, player.tile, exit, connection, resources)
             || self.minimap.input(input, &self.level.map, player.tile, &mut goal);
         step.next("navigation");
         if let Some(tile) = goal {
@@ -1070,7 +1070,7 @@ impl Online {
         ui.formatted(format_args!("{}  {hour:02}:{minute:02} {period}",self.name), |text| {
             let width = (ui.width(text,18)+18.0).max(182.0);
             let x = screen_width()-width-8.0;
-            draw_rectangle(x,8.0,width,26.0,Color::from_rgba(8,15,24,255));
+            draw_rectangle(x,8.0,width,26.0,Color::from_rgba(8,15,24,128));
             ui.label(text,x+9.0,28.0,18,WHITE);
         });
         draw_rectangle(0.0, screen_height()-38.0, screen_width(), 38.0, panel);

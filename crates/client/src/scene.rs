@@ -58,7 +58,7 @@ impl<T: Copy> RowDrag<T> {
 
 fn menu_slot(index: usize) -> Rect {
     let reserve = if screen_width() >= 850.0 { 168.0 } else { 8.0 };
-    let step = ((screen_width()-reserve)/8.0).min(78.0).max(8.0);
+    let step = ((screen_width()-reserve)/9.0).min(78.0).max(8.0);
     Rect::new(8.0+index as f32*step,screen_height()-36.0,step-8.0,34.0)
 }
 

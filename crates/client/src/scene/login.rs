@@ -560,7 +560,7 @@ impl Login {
                 world.minimap.toggle();
                 true
             } else {
-                self.desktop.update(input,connection,resources,world.stationary_tile(),audio,show_stats)
+                self.desktop.update(input,connection,resources,world.stationary_tile(),audio,show_stats,&mut world.minimap)
             };
             step.next("world");
             world.update(dt, input, resources, effects, connection, &mut self.messages, panel_input,
@@ -721,7 +721,7 @@ impl Login {
             world.draw(ui, resources, &self.messages, name, self.desktop.status.map_titles(), self.desktop.show_names(),
                 self.desktop.pets.follower().map(|(_,name)| name),daylight);
             if !self.messages.modal() && self.state == State::Playing {
-                self.desktop.draw(ui,audio,resources);
+                self.desktop.draw(ui,audio,resources,&world.minimap);
             }
             if !self.message.is_empty() { ui.center(&self.message, screen_height() * 0.5, 26, GOLD); }
             return;

@@ -330,7 +330,11 @@ impl Ui {
     }
 
     pub fn progress(&self, p: Rect, fraction: f32, tint: Color) {
-        draw_rectangle(p.x,p.y,p.w,p.h,Color::from_rgba(8,15,24,255));
+        self.progress_with_alpha(p,fraction,tint,255);
+    }
+
+    pub fn progress_with_alpha(&self, p: Rect, fraction: f32, tint: Color, background_alpha: u8) {
+        draw_rectangle(p.x,p.y,p.w,p.h,Color::from_rgba(8,15,24,background_alpha));
         draw_rectangle(p.x,p.y,p.w*fraction.clamp(0.0,1.0),p.h,tint);
     }
 

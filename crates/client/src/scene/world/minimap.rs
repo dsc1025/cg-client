@@ -171,8 +171,6 @@ impl MiniMap {
         self.sample_zoom = self.zoom;
     }
 
-    fn button() -> Rect { Rect::new((screen_width()-80.0).max(0.0),37.0,72.0,26.0) }
-
     fn bounds(&self) -> Rect {
         let width = W as f32+16.0;
         let mut p = self.frame.place(Rect::new((screen_width()-width-8.0).max(0.0),37.0,width,H as f32+52.0));
@@ -195,11 +193,7 @@ impl MiniMap {
     }
 
     pub fn input(&mut self, input: &FrameInput, map: &Map, pos: Tile, goal: &mut Option<Tile>) -> bool {
-        if !self.open {
-            if !Self::button().contains(input.position.into()) { return false; }
-            if input.left.pressed { self.toggle(); }
-            return true;
-        }
+        if !self.open { return false; }
         let p = self.bounds();
         if clicked(input,WindowFrame::close(p,1.0)) { self.toggle(); return true; }
         if self.frame.drag(input,p,1.0) { return true; }
@@ -239,11 +233,12 @@ impl MiniMap {
         true
     }
 
+    pub fn draw_button(&self, ui: &Ui, p: Rect) {
+        ui.button_sized(p,"地图",self.open,18);
+    }
+
     pub fn draw(&self, ui: &Ui, walker: &Walker) {
-        if !self.open {
-            ui.button_sized(Self::button(),"地图",false,18);
-            return;
-        }
+        if !self.open { return; }
         let p = self.bounds();
         let pos = walker.tile;
         let _text = ui.text_layer();

@@ -272,18 +272,18 @@ impl Status {
     pub(super) fn hud(&self, ui: &Ui) {
         let Some(p) = Self::hud_rect() else { return };
         for (i,(label,color)) in [("HP",MAROON),("MP",BLUE)].into_iter().enumerate() {
-            self.meter(ui,Rect::new(p.x,p.y+i as f32*29.0,p.w,26.0),i*2,label,color);
+            self.meter(ui,Rect::new(p.x,p.y+i as f32*29.0,p.w,26.0),i*2,label,color,128);
         }
     }
 
-    fn meter(&self, ui: &Ui, p: Rect, index: usize, name: &str, tint: Color) {
+    fn meter(&self, ui: &Ui, p: Rect, index: usize, name: &str, tint: Color, background_alpha: u8) {
         let current = self.player.basic[index];
         let max = self.player.basic[index+1];
         let fraction = match (current, max) {
             (Some(n), Some(m)) if m > 0 => (n as f32 / m as f32).clamp(0.0, 1.0),
             _ => 0.0,
         };
-        ui.progress(p,fraction,tint);
+        ui.progress_with_alpha(p,fraction,tint,background_alpha);
         ui.label_fmt(format_args!("{name}   {} / {}",Value(current),Value(max)),p.x+9.0,p.y+20.0,18,WHITE);
     }
 
@@ -312,8 +312,8 @@ impl Status {
         ui.button_sized(position(p),row_label,false,16);
         ui.button_sized(title_button(p),"称号",false,17);
         let half = (p.w-2.0*PADDING-12.0)*0.5;
-        self.meter(ui,Rect::new(p.x+PADDING,p.y+CONTENT_TOP+26.0,half,28.0),0,"生命 HP",Color::from_rgba(157,55,69,255));
-        self.meter(ui,Rect::new(p.x+PADDING+12.0+half,p.y+CONTENT_TOP+26.0,half,28.0),2,"魔力 MP",Color::from_rgba(36,94,158,255));
+        self.meter(ui,Rect::new(p.x+PADDING,p.y+CONTENT_TOP+26.0,half,28.0),0,"生命 HP",Color::from_rgba(157,55,69,255),255);
+        self.meter(ui,Rect::new(p.x+PADDING+12.0+half,p.y+CONTENT_TOP+26.0,half,28.0),2,"魔力 MP",Color::from_rgba(36,94,158,255),255);
         ui.label_fmt(format_args!("经验  {} / {}",Value(b[12]),Value(b[13])),p.x+PADDING,p.y+CONTENT_TOP+77.0,18,WHITE);
         ui.label_fmt(format_args!("金币  {}",Value(self.gold())),p.x+PADDING+12.0+half,p.y+CONTENT_TOP+77.0,18,GOLD);
         let row = |column: usize, i: usize, label: &str, v: Option<i32>| {

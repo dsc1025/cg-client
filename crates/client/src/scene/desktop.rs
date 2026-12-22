@@ -201,7 +201,7 @@ impl Desktop {
     }
 
     pub fn update(&mut self,input:&FrameInput,connection:&Connection,resources:&mut Resources,
-                  tile:Option<Tile>,audio:&mut Audio,show_stats:&mut bool) -> bool {
+                  tile:Option<Tile>,audio:&mut Audio,show_stats:&mut bool,minimap:&mut super::world::MiniMap) -> bool {
         let key = |k| input.keys_pressed.contains(&k);
         let down = |k| input.keys_down.contains(&k);
         let ctrl = down(KeyCode::LeftControl) || down(KeyCode::RightControl);
@@ -249,12 +249,13 @@ impl Desktop {
                 for (i,(id,_)) in MENU.into_iter().enumerate() {
                     if clicked(input,menu_slot(i)) { self.toggle(id); return true; }
                 }
-                if clicked(input,menu_slot(6)) {
+                if clicked(input,menu_slot(6)) { minimap.toggle(); return true; }
+                if clicked(input,menu_slot(7)) {
                     self.toggle(Panel::Album);
                     if self.album.open { self.album.prepare(resources); }
                     return true;
                 }
-                if clicked(input,menu_slot(7)) { self.settings = true; }
+                if clicked(input,menu_slot(8)) { self.settings = true; }
                 if self.bag.quick_input(input) {
                     self.front(Panel::Bag);
                 }
@@ -288,7 +289,7 @@ impl Desktop {
         themed
     }
 
-    pub fn draw(&self, ui: &Ui, audio: &Audio, resources: &Resources) {
+    pub fn draw(&self, ui: &Ui, audio: &Audio, resources: &Resources, minimap: &super::world::MiniMap) {
         let mut ui = ui.clone();
         self.status.hud(&ui);
         let hit = self.hit(mouse_position());
@@ -299,8 +300,9 @@ impl Desktop {
         }
         let r = menu_slot(5);
         ui.label("名片",r.x+(r.w-ui.width("名片",18))*0.5,r.y+23.0,18,GRAY);
-        ui.button_sized(menu_slot(6),"图鉴",self.album.open,18);
-        ui.button_sized(menu_slot(7),"系统",false,18);
+        minimap.draw_button(&ui,menu_slot(6));
+        ui.button_sized(menu_slot(7),"图鉴",self.album.open,18);
+        ui.button_sized(menu_slot(8),"系统",false,18);
         self.bag.draw_quick(&ui);
         for &id in &self.order {
             ui.interactive = !self.settings && hit == Some(id);
