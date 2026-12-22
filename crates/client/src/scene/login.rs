@@ -545,6 +545,7 @@ impl Login {
                 self.ping = get_time();
             }
         }
+        if self.state == State::Playing { self.desktop.bag.poll_shortcuts(connection); }
         if self.world.is_none() { step.next("roles"); }
         if let Some(world) = &mut self.world {
             if get_time() - self.last_clock >= 60.0 {

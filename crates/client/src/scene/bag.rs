@@ -14,6 +14,9 @@ const BAG_WIDTH: f32 = 2.0*PADDING+4.0*59.0+56.0;
 const GEAR_WIDTH: f32 = 2.0*PADDING+2.0*88.0+66.0;
 const PANEL_GAP: f32 = 12.0;
 const MENU_WIDTH: f32 = 8.0*16.0 + 16.0 + 10.0;
+const SHORTCUT_TIMEOUT_SECS: f64 = 10.0;
+const SHORTCUT_RETRY_DELAY_SECS: f64 = 2.0;
+const SHORTCUT_MAX_RETRIES: u8 = 3;
 
 struct Item {
     id: i32,
@@ -30,6 +33,8 @@ struct Item {
 }
 
 impl Item {
+    fn is_identified(&self) -> bool { self.flags & 8 != 0 }
+
     fn tooltip(&self, ui: &Ui) {
         let mut summary = format!("等级 {}   数量 {}",self.level,self.count);
         if self.equipment().is_some() { summary.push_str(&format!("   {}",self.equipment_hint())); }
@@ -38,7 +43,7 @@ impl Item {
 
     fn can_merge(&self, other: &Item) -> bool {
         self.stackable && other.stackable && self.id == other.id
-            && self.flags & 8 != 0 && other.flags & 8 != 0
+            && self.is_identified() && other.is_identified()
     }
 
     fn short_name(&self) -> &str {
@@ -46,7 +51,7 @@ impl Item {
     }
 
     fn equipment_hint(&self) -> &str {
-        if self.flags & 8 == 0 { "未鉴定，无法装备" }
+        if !self.is_identified() { "未鉴定，无法装备" }
         else if self.flags & 0x80 == 0 { "当前无法装备" }
         else if self.two_handed { "双手装备" }
         else { "可装备" }
@@ -58,7 +63,7 @@ impl Item {
 
     fn can_equip_pet(&self, pets: &Pets, slot: usize) -> bool {
         let required = if self.level <= 1 { self.level } else { (self.level-1).saturating_mul(10) };
-        self.matches_pet_slot(slot) && self.flags & 8 != 0 &&
+        self.matches_pet_slot(slot) && self.is_identified() &&
             pets.equipment_level().is_some_and(|level| level >= required)
     }
 
@@ -98,6 +103,24 @@ struct Shortcut {
     icon: Option<Key>,
 }
 
+#[derive(Clone, Copy, Default)]
+enum ShortcutSync {
+    #[default]
+    Initial,
+    Ready,
+    Due(f64,u8),
+    Waiting(f64,u8),
+    Manual,
+}
+
+impl ShortcutSync {
+    fn retry(at: f64, retries: u8) -> Self {
+        if retries < SHORTCUT_MAX_RETRIES {
+            Self::Due(at+SHORTCUT_RETRY_DELAY_SECS,retries+1)
+        } else { Self::Manual }
+    }
+}
+
 #[derive(Default)]
 pub struct Bag {
     pub(super) frame: WindowFrame,
@@ -113,7 +136,8 @@ pub struct Bag {
     selected: Option<usize>,
     menu_open: bool,
     shortcuts: [Option<Shortcut>; 3],
-    shortcut_pending: [bool; 3],
+    shortcut_pending: [Option<f64>; 3],
+    shortcut_sync: ShortcutSync,
     shortcut_hint: Option<(String,f64)>,
     drag: Option<(usize, Vec2, bool, usize)>,
     drop_zone: Option<DropZone>,
@@ -321,13 +345,65 @@ impl Bag {
         (0..3).find(|&i| screen_width() >= 850.0 && Self::quick(i).contains(pos.into()))
     }
 
+    pub(super) fn poll_shortcuts(&mut self, connection: &Connection) {
+        let now = get_time();
+        match self.shortcut_sync {
+            ShortcutSync::Initial => {
+                self.shortcut_sync = ShortcutSync::Due(now+SHORTCUT_TIMEOUT_SECS,0);
+            }
+            ShortcutSync::Ready if self.shortcut_pending.iter().flatten().any(|&deadline| now >= deadline) => {
+                self.shortcut_sync = ShortcutSync::Due(now,0);
+            }
+            ShortcutSync::Waiting(deadline,retries) if now >= deadline => {
+                self.shortcut_sync = ShortcutSync::retry(now,retries);
+            }
+            _ => {}
+        }
+        if let ShortcutSync::Due(at,retries) = self.shortcut_sync {
+            if now >= at {
+                self.shortcut_sync = match connection.send("HKGet".into()) {
+                    Ok(()) => ShortcutSync::Waiting(now+SHORTCUT_TIMEOUT_SECS,retries),
+                    Err(_) => ShortcutSync::retry(now,retries),
+                };
+            }
+        }
+    }
+
+    fn allow_shortcut_or_retry_sync(&mut self, i: usize) -> bool {
+        match self.shortcut_sync {
+            ShortcutSync::Ready => self.shortcut_pending[i].is_none(),
+            ShortcutSync::Manual => {
+                self.shortcut_sync = ShortcutSync::Due(get_time(),0);
+                false
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn sync_shortcuts(&mut self, text: &str, resources: &mut Resources) -> Option<()> {
         let mut fields = text.split_whitespace();
         let mut values = [0;8];
         for value in &mut values { *value = integer(fields.next()?)?; }
         let [slot,status,..] = values;
-        if fields.next().is_some() || !(-1..=2).contains(&slot) || !(0..=3).contains(&status)
+        if fields.next().is_some() || !(-1..=2).contains(&slot) || !(0..=4).contains(&status)
             || values[2..].iter().any(|&v| v < -1) { return None; }
+        if slot == -1 && status == 0 {
+            self.shortcut_sync = ShortcutSync::Ready;
+            self.shortcut_pending.fill(None);
+            self.shortcut_hint = None;
+        } else if slot == -1 || status == 4 {
+            match self.shortcut_sync {
+                ShortcutSync::Initial | ShortcutSync::Ready => self.shortcut_sync = ShortcutSync::Due(get_time(),0),
+                ShortcutSync::Waiting(_,retries) if slot == -1 => {
+                    self.shortcut_sync = ShortcutSync::retry(get_time(),retries);
+                }
+                _ => {}
+            }
+            return Some(());
+        } else {
+            self.shortcut_pending[slot as usize] = None;
+            if !matches!(self.shortcut_sync,ShortcutSync::Ready) { return Some(()); }
+        }
         for (binding,pair) in self.shortcuts.iter_mut().zip(values[2..].chunks_exact(2)) {
             *binding = if pair[0] < 0 { None } else {
                 let icon = u32::try_from(pair[1]).ok()
@@ -336,8 +412,6 @@ impl Bag {
             };
         }
         self.icons_dirty = true;
-        if slot >= 0 { self.shortcut_pending[slot as usize] = false; }
-        else { self.shortcut_pending.fill(false); }
         let message = match status {
             1 => "快捷栏设置无效，请检查背包物品",
             2 => "快捷栏保存繁忙，请稍后重试",
@@ -349,16 +423,24 @@ impl Bag {
     }
 
     fn set_shortcut(&mut self, i: usize, from: Option<usize>, connection: &Connection) {
-        if self.shortcut_pending[i] { return; }
+        if !self.allow_shortcut_or_retry_sync(i) { return; }
         let (slot,id) = match from {
             Some(slot) => {
                 let Some(item) = &self.slots[slot] else { return };
+                if !item.is_identified() {
+                    self.shortcut_hint = Some(("未鉴定物品无法绑定快捷栏".into(),get_time()));
+                    return;
+                }
+                if !matches!(self.primary_action(slot),Some(ItemAction::Equip(_) | ItemAction::Use)) {
+                    self.shortcut_hint = Some(("只有可装备或可使用的道具才能绑定快捷栏".into(),get_time()));
+                    return;
+                }
                 (slot as i32,item.id)
             }
             None => (-1,-1),
         };
         match connection.send(format!("HKSet {} {} {}",number(i as i32),number(slot),number(id))) {
-            Ok(()) => self.shortcut_pending[i] = true,
+            Ok(()) => self.shortcut_pending[i] = Some(get_time()+SHORTCUT_TIMEOUT_SECS),
             Err(e) => self.shortcut_hint = Some((e,get_time())),
         }
     }
@@ -367,16 +449,18 @@ impl Bag {
         let id = self.shortcuts[i]?.id;
         self.slots.iter().enumerate().skip(FIRST)
             .filter_map(|(slot,item)| Some((slot,item.as_ref()?)))
-            .filter(|(_,item)| item.id == id)
+            .filter(|(_,item)| item.id == id && item.is_identified())
             .min_by_key(|(slot,item)| (self.primary_action(*slot).is_none(),item.count))
     }
 
     pub(super) fn quick_input(&mut self, i: usize, clear: bool, connection: &Connection, tile: Option<Tile>) {
-        if self.shortcut_pending[i] { return; }
         if clear { self.set_shortcut(i,None,connection); return; }
+        if !self.allow_shortcut_or_retry_sync(i) { return; }
         if self.targeting.is_some() { return; }
         let Some((slot,item)) = self.quick_item(i) else { return };
-        if item.equipment().is_some() && self.slots.iter().flatten().filter(|v| v.id == item.id).nth(1).is_some() {
+        if item.equipment().is_some() && self.slots.iter().enumerate().any(|(i,other)| {
+            i != slot && other.as_ref().is_some_and(|v| v.id == item.id && v.is_identified())
+        }) {
             self.shortcut_hint = Some(("有多件同款装备，请从背包选择".into(),get_time()));
             return;
         }
@@ -388,10 +472,14 @@ impl Bag {
     }
 
     pub(super) fn draw_quick(&self, ui: &Ui) {
-        if let Some((message,time)) = &self.shortcut_hint {
-            if get_time()-*time < 3.0 {
-                ui.label(message,screen_width()-ui.width(message,16)-12.0,screen_height()-44.0,16,GOLD);
-            }
+        let hint = match self.shortcut_sync {
+            ShortcutSync::Manual => Some("快捷栏同步失败，按 F1～F3 任一键重试"),
+            ShortcutSync::Ready => self.shortcut_hint.as_ref()
+                .filter(|(_,time)| get_time()-*time < 3.0).map(|(message,_)| message.as_str()),
+            _ => Some("正在同步快捷栏…"),
+        };
+        if let Some(message) = hint {
+            ui.label(message,screen_width()-ui.width(message,16)-12.0,screen_height()-44.0,16,GOLD);
         }
         if screen_width() < 850.0 { return; }
         for (i,binding) in self.shortcuts.iter().enumerate() {
@@ -400,7 +488,8 @@ impl Bag {
             ui.button_sized(r,"",item.is_some(),17);
             let key = ["F1","F2","F3"][i];
             ui.label(key,r.x+2.0,r.y+12.0,12,GOLD);
-            let tint = if self.shortcut_pending[i] || (binding.is_some() && item.is_none()) { GRAY } else { WHITE };
+            let tint = if !matches!(self.shortcut_sync,ShortcutSync::Ready) || self.shortcut_pending[i].is_some()
+                || (binding.is_some() && item.is_none()) { GRAY } else { WHITE };
             let icon = item.and_then(|v| v.icon).or_else(|| binding.and_then(|v| v.icon));
             if let Some(icon) = icon.and_then(|k| self.icons.get(k)) {
                 let size = icon.texture.size();
@@ -429,7 +518,7 @@ impl Bag {
 
     fn primary_action(&self, slot: usize) -> Option<ItemAction> {
         let item = self.slots[slot].as_ref()?;
-        if item.flags & 8 == 0 {
+        if !item.is_identified() {
             None
         } else if let Some(first) = item.equipment() {
             let to = match first {
