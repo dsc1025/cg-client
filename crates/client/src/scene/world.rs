@@ -295,7 +295,7 @@ impl Level {
             let image = self.textures.get(pic.key)?;
             let mut sprite = image.sprite(tile.center(), layer);
             if let Some([x, y, w, h]) = pic.crop {
-                sprite.source = Rect::new(x as f32, y as f32, w as f32, h as f32);
+                sprite.source = Rect::new(sprite.source.x+x as f32, sprite.source.y+y as f32, w as f32, h as f32);
                 sprite.size = vec2(w as f32, h as f32);
                 sprite.anchor = -vec2(pic.offset.0 as f32, pic.offset.1 as f32) / sprite.size;
             }

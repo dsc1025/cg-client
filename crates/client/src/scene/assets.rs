@@ -8,13 +8,14 @@ use macroquad::prelude::*;
 use crate::render::sprite::{Layer, Sprite};
 use crate::render::texture;
 
+mod map_atlas;
 mod map_load;
 pub(super) use map_load::MapLoad;
 
 pub type Key = (usize, u64);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ImageUse { Display, Entity, Icon }
+enum ImageUse { Display, Entity, Icon, Map }
 
 fn hit_mask(rgba: &[u8]) -> Vec<u8> {
     let mut mask = Vec::with_capacity(rgba.len().div_ceil(32));
@@ -49,6 +50,7 @@ pub(crate) fn take_icon_timings() -> [usize; 3] {
 
 pub struct ImageEntry {
     pub texture: Texture2D,
+    region: Option<(usize, Rect)>,
     pub offset: Vec2,
     opaque: Vec<u8>,
     last_used: u64,
@@ -70,10 +72,14 @@ impl ImageEntry {
     }
 
     pub fn sprite(&self, position: WorldPoint, layer: Layer) -> Sprite<'_> {
-        let size = self.texture.size();
+        let source = self.region.map_or_else(|| {
+            let size = self.texture.size();
+            Rect::new(0.0, 0.0, size.x, size.y)
+        }, |(_, rect)| rect);
+        let size = vec2(source.w, source.h);
         Sprite {
             texture: &self.texture,
-            source: Rect::new(0.0, 0.0, size.x, size.y),
+            source,
             position,
             size,
             anchor: -self.offset / size,
@@ -87,6 +93,7 @@ impl ImageEntry {
 #[derive(Default)]
 pub struct Textures {
     pub(super) indexed: bool,
+    atlas: map_atlas::MapAtlas,
     entries: HashMap<(Key, u16), Option<ImageEntry>>,
     tick: u64,
     bytes: usize,
@@ -117,7 +124,11 @@ impl Textures {
             self.entries.retain(|_, entry| {
                 let Some(image) = entry else { return false };
                 if image.last_used + 1 >= self.tick { return true; }
-                self.bytes -= image.texture.width() as usize * image.texture.height() as usize * 4 + image.opaque.len();
+                let bytes = match image.region {
+                    Some(region) => self.atlas.release(region),
+                    None => image.texture.width() as usize * image.texture.height() as usize * 4,
+                };
+                self.bytes -= bytes + image.opaque.len();
                 false
             });
             TEXTURE_BYTES.fetch_sub(before - self.bytes, Ordering::Relaxed);
@@ -125,7 +136,7 @@ impl Textures {
     }
 
     pub fn prepare(&mut self, key: Key, resources: &mut Resources) {
-        self.prepare_image(key, 0, resources, ImageUse::Display);
+        self.prepare_image(key, 0, resources, ImageUse::Map);
     }
 
     pub(super) fn prepare_entity(&mut self, key: Key, palette_id: u16, resources: &mut Resources) {
@@ -183,7 +194,11 @@ impl Textures {
                     }
                     step.next("texture_upload");
                     let upload_start = icon_start.map(|_| std::time::Instant::now());
-                    let texture = texture::upload_rgba(graphic.size, &rgba);
+                    let (texture, region, bytes) = if usage == ImageUse::Map {
+                        self.atlas.upload(graphic.size, &rgba)
+                    } else {
+                        (texture::upload_rgba(graphic.size, &rgba), None, rgba.len())
+                    };
                     if let Some((start, upload)) = icon_start.zip(upload_start) {
                         let elapsed = upload.elapsed();
                         ICON_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -191,10 +206,10 @@ impl Textures {
                         ICON_UPLOAD_US.fetch_add(elapsed.as_micros() as usize, Ordering::Relaxed);
                     }
                     step.next("image_cache");
-                    self.bytes += rgba.len() + opaque.len();
-                    TEXTURE_BYTES.fetch_add(rgba.len() + opaque.len(), Ordering::Relaxed);
+                    self.bytes += bytes + opaque.len();
+                    TEXTURE_BYTES.fetch_add(bytes + opaque.len(), Ordering::Relaxed);
                     Some(ImageEntry {
-                        texture,
+                        texture, region,
                         opaque,
                         offset: vec2(graphic.anchor.0 as f32, graphic.anchor.1 as f32),
                         last_used: self.tick,

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use super::{Entry, ImageEntry, Key, Ordering, Resources, TEXTURE_BYTES, Textures, texture, vec2};
+use super::{Entry, ImageEntry, Key, Ordering, Resources, TEXTURE_BYTES, Textures, vec2};
 
 const BATCH_BYTES: usize = 1024 * 1024;
 const BATCH_IMAGES: usize = 48;
@@ -108,13 +108,13 @@ impl MapLoad {
                 let start = Instant::now();
                 for Decoded { key, size, anchor, rgba } in batch {
                     let Entry::Vacant(slot) = textures.entries.entry((key, 0)) else { continue };
-                    let texture = texture::upload_rgba(size, &rgba);
-                    textures.bytes += rgba.len();
-                    TEXTURE_BYTES.fetch_add(rgba.len(), Ordering::Relaxed);
+                    let (texture, region, bytes) = textures.atlas.upload(size, &rgba);
+                    textures.bytes += bytes;
+                    TEXTURE_BYTES.fetch_add(bytes, Ordering::Relaxed);
                     self.uploads += 1;
                     self.bytes += rgba.len();
                     slot.insert(Some(ImageEntry {
-                        texture, offset: vec2(anchor.0 as f32, anchor.1 as f32),
+                        texture, region, offset: vec2(anchor.0 as f32, anchor.1 as f32),
                         opaque: Vec::new(), last_used: textures.tick,
                     }));
                 }
