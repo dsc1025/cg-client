@@ -229,6 +229,7 @@ impl Desktop {
         let moving = top.is_some_and(|id| self.window(id).grab.is_some());
         let captured = self.skills.dragging() || self.pets.dragging() || moving;
         let hit = self.hit(input.position);
+        if self.bag.update_quick_drag(input,hit.is_none(),connection) { return true; }
         if self.bag.dragging() {
             let zone = match hit {
                 Some(Panel::Bag) => DropZone::Bag,
@@ -247,7 +248,7 @@ impl Desktop {
             if key(KeyCode::Enter) && !input.left.pressed && !input.right.pressed { return false; }
             if !ctrl && !shift && !down(KeyCode::LeftAlt) && !down(KeyCode::RightAlt) {
                 if let Some(i) = [KeyCode::F1,KeyCode::F2,KeyCode::F3].into_iter().position(|k| key(k)) {
-                    self.bag.quick_input(i,false,connection,tile);
+                    self.bag.use_shortcut(i,connection,tile);
                     return true;
                 }
                 for (i,k) in KEYS.into_iter().enumerate() {
@@ -277,7 +278,7 @@ impl Desktop {
                 if clicked(input,menu_slot(8)) { self.settings = true; }
                 if let Some(i) = Bag::quick_hit(input.position) {
                     if input.left.pressed || input.right.pressed {
-                        self.bag.quick_input(i,input.right.pressed,connection,tile);
+                        self.bag.press_shortcut(i,input,connection);
                     }
                 }
                 if input.left.pressed || input.right.pressed || input.wheel.1 != 0.0 { return true; }
@@ -357,7 +358,9 @@ impl Desktop {
             }
         } else if self.bag.dragging() {
             self.bag.draw_drag(&ui,&self.pets);
-        } else if !self.bag.editing_quantity() && !is_mouse_button_down(MouseButton::Left) {
+        } else if is_mouse_button_down(MouseButton::Left) {
+            self.bag.draw_quick_drag(&ui);
+        } else if !self.bag.editing_quantity() {
             match hit {
                 Some(Panel::Bag) => self.bag.tooltip(&ui),
                 Some(Panel::Gear) => self.bag.gear_tooltip(&ui,&self.bag.panel_layout(true),false),

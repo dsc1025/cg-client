@@ -18,6 +18,7 @@ const MENU_WIDTH: f32 = 8.0*16.0 + 16.0 + 10.0;
 const SHORTCUT_TIMEOUT_SECS: f64 = 10.0;
 const SHORTCUT_RETRY_DELAY_SECS: f64 = 2.0;
 const SHORTCUT_MAX_RETRIES: u8 = 3;
+const DRAG_DISTANCE: f32 = 4.0;
 
 struct Item {
     id: i32,
@@ -145,6 +146,8 @@ pub struct Bag {
     selected: Option<usize>,
     menu_open: bool,
     shortcuts: [Option<Shortcut>; 3],
+    quick_drag: Option<(usize,Vec2)>,
+    quick_swap: Option<(usize,usize)>,
     shortcut_pending: [Option<f64>; 3],
     shortcut_sync: ShortcutSync,
     shortcut_hint: Option<(String,f64)>,
@@ -476,6 +479,7 @@ impl Bag {
         if slot == -1 && status == 0 {
             self.shortcut_sync = ShortcutSync::Ready;
             self.shortcut_pending.fill(None);
+            self.quick_swap = None;
             self.shortcut_hint = None;
         } else if slot == -1 || status == 4 {
             match self.shortcut_sync {
@@ -488,6 +492,10 @@ impl Bag {
             return Some(());
         } else {
             self.shortcut_pending[slot as usize] = None;
+            if let Some((from,to)) = self.quick_swap && from == slot as usize {
+                self.shortcut_pending[to] = None;
+                self.quick_swap = None;
+            }
             if !matches!(self.shortcut_sync,ShortcutSync::Ready) { return Some(()); }
         }
         for (binding,pair) in self.shortcuts.iter_mut().zip(values[2..].chunks_exact(2)) {
@@ -539,8 +547,49 @@ impl Bag {
             .min_by_key(|(slot,item)| (self.primary_action(*slot).is_none(),item.count))
     }
 
-    pub(super) fn quick_input(&mut self, i: usize, clear: bool, connection: &Connection, tile: Option<Tile>) {
-        if clear { self.set_shortcut(i,None,connection); return; }
+    fn drag_moved(start: Vec2, position: Vec2) -> bool {
+        start.distance_squared(position) >= DRAG_DISTANCE*DRAG_DISTANCE
+    }
+
+    fn active_quick_drag(&self) -> Option<usize> {
+        let (i,start) = self.quick_drag?;
+        Self::drag_moved(start,mouse_position().into()).then_some(i)
+    }
+
+    pub(super) fn press_shortcut(&mut self, i: usize, input: &FrameInput, connection: &Connection) {
+        if input.right.pressed { self.set_shortcut(i,None,connection); return; }
+        if self.allow_shortcut_or_retry_sync(i) && self.shortcuts[i].is_some() {
+            self.quick_drag = Some((i,input.position.into()));
+        }
+    }
+
+    pub(super) fn update_quick_drag(&mut self, input: &FrameInput, uncovered: bool, connection: &Connection) -> bool {
+        let Some((from,start)) = self.quick_drag.take() else { return false };
+        if input.left.pressed { return false; }
+        if input.right.pressed || input.keys_pressed.contains(&KeyCode::Escape) { return true; }
+        if input.left.released {
+            if uncovered && Self::drag_moved(start,input.position.into())
+                && let Some(to) = Self::quick_hit(input.position) && from != to {
+                if self.allow_shortcut_or_retry_sync(from) && self.allow_shortcut_or_retry_sync(to)
+                    && let Some(binding) = self.shortcuts[from] {
+                    match connection.send(format!("HKSwap {} {} {}",number(from as i32),number(to as i32),number(binding.id))) {
+                        Ok(()) => {
+                            let deadline = Some(get_time()+SHORTCUT_TIMEOUT_SECS);
+                            self.shortcut_pending[from] = deadline;
+                            self.shortcut_pending[to] = deadline;
+                            self.quick_swap = Some((from,to));
+                        }
+                        Err(e) => self.shortcut_hint = Some((e,get_time())),
+                    }
+                }
+            }
+        } else if input.left.down {
+            self.quick_drag = Some((from,start));
+        }
+        true
+    }
+
+    pub(super) fn use_shortcut(&mut self, i: usize, connection: &Connection, tile: Option<Tile>) {
         if !self.allow_shortcut_or_retry_sync(i) { return; }
         if self.targeting.is_some() { return; }
         let Some((slot,item)) = self.quick_item(i) else { return };
@@ -568,10 +617,17 @@ impl Bag {
             ui.label(message,screen_width()-ui.width(message,16)-12.0,screen_height()-44.0,16,GOLD);
         }
         if screen_width() < 850.0 { return; }
-        for (i,binding) in self.shortcuts.iter().enumerate() {
+        let dragging = self.active_quick_drag();
+        for i in 0..self.shortcuts.len() {
+            let binding = self.shortcuts[i];
             let item = self.quick_item(i).map(|(_,item)| item);
             let r = Self::quick(i);
             ui.button_sized(r,"",item.is_some(),17);
+            if let Some(from) = dragging {
+                if from == i || r.contains(mouse_position().into()) {
+                    draw_rectangle_lines(r.x,r.y,r.w,r.h,2.0,GOLD);
+                }
+            }
             let key = ["F1","F2","F3"][i];
             ui.label(key,r.x+2.0,r.y+12.0,12,GOLD);
             let tint = if !matches!(self.shortcut_sync,ShortcutSync::Ready) || self.shortcut_pending[i].is_some()
@@ -908,7 +964,7 @@ impl Bag {
         if !input.left.released { return; }
         self.drag = None;
         self.drop_zone = None;
-        let moved = start.distance_squared(input.position.into()) >= 16.0;
+        let moved = Self::drag_moved(start,input.position.into());
         let bag_slot = BagLayout::new(self).slot_at(input.position);
         let gear_slot = if zone == DropZone::Pet {
             self.pet_gear.hit(&pets.gear_layout(),input.position)
@@ -1079,6 +1135,28 @@ impl Bag {
         }
     }
 
+    pub(super) fn draw_quick_drag(&self, ui: &Ui) {
+        let Some(i) = self.active_quick_drag() else { return };
+        let item = self.quick_item(i).map(|(_,item)| item);
+        let icon = item.and_then(|v| v.icon).or_else(|| self.shortcuts[i].and_then(|v| v.icon));
+        ui.flush_text();
+        self.draw_drag_icon(ui,icon,item.map_or("?",|v| v.name.as_str()),&self.panel_layout(false));
+    }
+
+    fn draw_drag_icon(&self, ui: &Ui, icon: Option<Key>, name: &str, panel: &PanelLayout) {
+        let s = panel.scale;
+        let center = Vec2::from(mouse_position()) + vec2(-6.0, -6.0)*s;
+        if let Some(icon) = icon.and_then(|k| self.icons.get(k)) {
+            let size = icon.texture.size();
+            let fit = size*(48.0/size.x.max(size.y)).min(1.0)*s;
+            let pos = center - fit*0.5;
+            draw_texture_ex(&icon.texture,pos.x,pos.y,WHITE,
+                DrawTextureParams { dest_size: Some(fit), ..Default::default() });
+        } else {
+            ui.label(name,center.x,center.y,panel.font_size(18),GOLD);
+        }
+    }
+
     pub(super) fn draw_drag(&self, ui: &Ui, pets: &Pets) {
         let Some((slot,start,_,owner)) = self.drag else { return };
         let panel = if owner != 0 { pets.gear_layout() } else { self.panel_layout(slot < FIRST) };
@@ -1086,7 +1164,7 @@ impl Bag {
         let font = |n| panel.font_size(n);
         {
             let mouse = Vec2::from(mouse_position());
-            if mouse.distance_squared(start) < 16.0 { return; }
+            if !Self::drag_moved(start,mouse) { return; }
             let Some(item) = self.equipped(owner,slot) else { return };
             ui.flush_text();
             if self.drop_zone == Some(DropZone::Pet) && pets.equipping() {
@@ -1142,16 +1220,7 @@ impl Bag {
                 let x = (mouse.x-ui.width(label,font(18))*0.5).clamp(0.0,(screen_width()-ui.width(label,font(18))).max(0.0));
                 ui.label(label,x,mouse.y-18.0*s,font(18),ORANGE);
             }
-            let center = mouse + vec2(12.0, 12.0)*s;
-            if let Some(icon) = item.icon.and_then(|k| self.icons.get(k)) {
-                let size = icon.texture.size();
-                let fit = size*(48.0/size.x.max(size.y)).min(1.0)*s;
-                let pos = center - fit*0.5;
-                draw_texture_ex(&icon.texture,pos.x,pos.y,WHITE,
-                    DrawTextureParams { dest_size: Some(fit), ..Default::default() });
-            } else {
-                ui.label(&item.name,center.x,center.y,font(18),GOLD);
-            }
+            self.draw_drag_icon(ui,item.icon,&item.name,&panel);
         }
     }
 
