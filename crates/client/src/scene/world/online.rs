@@ -888,6 +888,17 @@ impl Online {
         };
         let target = &self.entities[&id];
         if !input.right.pressed && !target.is_city_stone(&self.level.map) {
+            let tile = target.walker.tile;
+            if target.kind == Kind::Npc && target.walker.destination().is_none()
+                && self.level.map.cell(tile).is_some_and(|cell| cell.exit && cell.walkable) {
+                let Some(walker) = &mut self.level.walker else { return Ok(false) };
+                if walker.go(&self.level.map, tile) {
+                    self.level.follow = true;
+                } else {
+                    self.message = "目标位置无法到达".into();
+                }
+                return Ok(false);
+            }
             return Ok(matches!(target.kind, Kind::Item | Kind::Gold));
         }
         let Some(walker) = &mut self.level.walker else { return Ok(false) };
