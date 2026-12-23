@@ -1145,7 +1145,7 @@ impl Bag {
 
     fn draw_drag_icon(&self, ui: &Ui, icon: Option<Key>, name: &str, panel: &PanelLayout) {
         let s = panel.scale;
-        let center = Vec2::from(mouse_position()) + vec2(-6.0, -6.0)*s;
+        let center = Vec2::from(mouse_position());
         if let Some(icon) = icon.and_then(|k| self.icons.get(k)) {
             let size = icon.texture.size();
             let fit = size*(48.0/size.x.max(size.y)).min(1.0)*s;
