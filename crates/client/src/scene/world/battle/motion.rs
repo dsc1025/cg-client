@@ -87,10 +87,33 @@ impl Burst {
     }
 }
 
+pub(super) struct Shot {
+    pub actor: Actor,
+    from: usize,
+    to: usize,
+    heights: Vec2,
+    victim: usize,
+    pub(super) arrival: f32,
+    sound: u16,
+}
+
+impl Shot {
+    pub(super) fn position(&self, field: &Field, elapsed: f32, release: f32) -> Option<Vec2> {
+        if elapsed < release || elapsed >= self.arrival { return None; }
+        let start = field.point(self.from)-vec2(0.0,self.heights.x*field.scale);
+        let delta = field.point(self.to)-vec2(0.0,self.heights.y*field.scale)-start;
+        let distance = (20.0+10.0*((elapsed-release)/TICK).floor())*field.scale;
+        Some(start+delta.normalize_or_zero()*distance)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Timing {
     pub bursts: Vec<Burst>,
     pub release: f32,
+    pub shots: Vec<Shot>,
+    pub(super) processed: Option<f32>,
+    launched: bool,
     deferred: Vec<u16>,
     travel: f32,
     pub(super) impact: f32,
@@ -110,10 +133,17 @@ pub(super) struct Timing {
 }
 
 impl Timing {
+    pub(super) fn hit_time(&self, i: usize) -> f32 {
+        self.shots.iter().find(|s| s.victim == i).map_or(self.impact,|s| s.arrival)
+    }
+
     pub(super) fn advance_time(&self, time: f32, dt: f32) -> f32 {
-        let end = self.impact+RECOIL_STEPS as f32*TICK;
-        if time+dt <= self.impact || time >= end || !self.falling.contains(&true) { return time+dt; }
-        let start = time.max(self.impact);
+        if !self.falling.contains(&true) { return time+dt; }
+        let impact = self.shots.iter().filter(|s| self.falling[s.victim])
+            .map(|s| s.arrival).fold(self.impact,f32::min);
+        let end = impact+RECOIL_STEPS as f32*TICK;
+        if time+dt <= impact || time >= end { return time+dt; }
+        let start = time.max(impact);
         let remaining = dt-(start-time);
         let slow = remaining.min((end-start)*4.0);
         start+slow*0.25+(remaining-slow)
@@ -126,7 +156,7 @@ impl Timing {
     }
 
     pub(super) fn reacting(&self, i: usize, time: f32) -> bool {
-        self.falling[i] && (self.impact..self.impact+FALL_DELAY).contains(&time)
+        self.falling[i] && (self.hit_time(i)..self.hit_time(i)+FALL_DELAY).contains(&time)
     }
 
     pub(super) fn duration(&self) -> f32 {
@@ -197,14 +227,14 @@ impl Timing {
                 _ => None,
             };
             if let Some(id) = shield {
-                if let Some(burst) = Burst::load(resources,id,vec![hit.target],self.impact) {
+                if let Some(burst) = Burst::load(resources,id,vec![hit.target],self.hit_time(hit.victim())) {
                     self.fall_end = self.fall_end.max(self.impact+burst.duration());
                     self.bursts.push(burst);
                 }
                 if hit.victim() == hit.target { continue; }
             }
             if !hit.physical { continue; }
-            if hit.flags & 0x100 != 0 { self.deferred.push(210); }
+            if hit.flags & 0x100 != 0 && self.shots.is_empty() { self.deferred.push(210); }
             if hit.flags & 0x108 != 0 { continue; }
             if hit.amount.is_some_and(|n| n > 0) && shield.is_none() && matches!(event,Event::Skill { id,.. }
                 if matches!(id/100,0|1|3|5|6|75..=81|84|85|87)) {
@@ -229,7 +259,7 @@ impl Timing {
                 } else { 110001+(i%3) as u32 };
             for id in [Some(effect),(hit.flags & 2 != 0).then_some(110008)].into_iter().flatten() {
                 if self.bursts.iter().any(|b| b.actor.animation.id == id && b.targets.contains(&i)) { continue; }
-                if let Some(burst) = Burst::load(resources,id,vec![i],self.impact) {
+                if let Some(burst) = Burst::load(resources,id,vec![i],self.hit_time(i)) {
                     self.fall_end = self.fall_end.max(self.impact+burst.duration());
                     self.bursts.push(burst);
                 }
@@ -239,8 +269,8 @@ impl Timing {
 
     pub(super) fn flight(&self, i: usize, time: f32) -> Option<Vec2> {
         let path = &self.flight[i].positions;
-        if path.is_empty() || time < self.impact { return None; }
-        let tick = ((time-self.impact)/TICK) as usize;
+        if path.is_empty() || time < self.hit_time(i) { return None; }
+        let tick = ((time-self.hit_time(i))/TICK) as usize;
         Some(path[tick.min(path.len()-1)]*vec2(screen_width(),screen_height()))
     }
 
@@ -286,6 +316,11 @@ impl Battle {
             }
         }
         let Some(record) = &self.playing else { return };
+        if !self.motion.shots.is_empty() {
+            for id in [254,255,210] {
+                if let Some(path) = resources.sounds.get(&id) { audio.prepare_effect(id,path); }
+            }
+        }
         for &id in &self.motion.deferred {
             if let Some(path) = resources.sounds.get(&id) { audio.prepare_effect(id,path); }
         }
@@ -436,7 +471,23 @@ impl Battle {
             for hit in event.results() {
                 if let Some(actor) = hit.actor && actor < 20 && hit.target < 20 {
                     let distance = field.point(actor).distance(field.point(hit.target))/field.scale;
-                    timing.impact = timing.impact.max(timing.release+(distance/20.0).ceil()*TICK);
+                    if let Event::Skill { id,.. } = event && id/100 == 4
+                        && let Some(mut ball) = online::actor(resources,if id%100%50 >= 12 { 0x1b1cf } else { 110016 }) {
+                        ball.clip = clip_index(&ball,field.facing(actor,hit.target),0);
+                        let height = |i: usize| self.units[i].as_ref().and_then(|u| u.actor.as_ref())
+                            .and_then(|a| self.textures.actor(a.pack,&a.animation.clips[a.clip],a.player.index,
+                                WorldPoint { x:0.0,y:0.0 }))
+                            .map_or(24.0,|s| s.size.y*0.5);
+                        let heights = vec2(height(actor),height(hit.target));
+                        let delta = (field.point(hit.target)-field.point(actor))/field.scale;
+                        let distance = (delta+vec2(0.0,heights.x-heights.y)).length();
+                        let arrival = timing.release+(((distance-40.0)/10.0).floor()+1.0).max(1.0)*TICK;
+                        let sound = if hit.flags & 0x100 != 0 { 210 } else if hit.flags & 8 != 0 { 0 } else { 255 };
+                        timing.shots.push(Shot { actor:ball,from:actor,to:hit.target,heights,victim:hit.victim(),arrival,sound });
+                        timing.impact = timing.impact.max(arrival);
+                    } else {
+                        timing.impact = timing.impact.max(timing.release+(distance/20.0).ceil()*TICK);
+                    }
                 }
             }
         }
@@ -459,6 +510,22 @@ impl Battle {
     pub(super) fn animate_units(&mut self, resources: &mut Resources, dt: f32, effects: &mut Effects) {
         let event = self.playing.as_ref().map(|r| &r.event);
         if event.is_some() && dt > 0.0 {
+            if !self.motion.shots.is_empty() && self.elapsed >= self.motion.release {
+                if !self.motion.launched {
+                    effects.trigger(254);
+                    self.motion.launched = true;
+                }
+                for shot in &mut self.motion.shots {
+                    if self.elapsed >= shot.arrival {
+                        if shot.sound != 0 { effects.trigger(std::mem::take(&mut shot.sound)); }
+                        continue;
+                    }
+                    let ball = &mut shot.actor;
+                    let clip = &ball.animation.clips[ball.clip];
+                    ball.player.index = (((self.elapsed-self.motion.release)/frame_step(clip)) as usize)%clip.frames.len();
+                    self.textures.prepare_entity((ball.pack,clip.frames[ball.player.index].row as u64),clip.palette,resources);
+                }
+            }
             if self.elapsed >= self.motion.impact {
                 for id in self.motion.deferred.drain(..) { effects.trigger(id); }
             }
@@ -466,7 +533,8 @@ impl Battle {
         }
         for (i,unit) in self.units.iter_mut().enumerate() {
             let Some(unit) = unit else { continue };
-            let falling = event.is_some() && self.motion.falling[i] && self.elapsed >= self.motion.impact;
+            let impact = self.motion.hit_time(i);
+            let falling = event.is_some() && self.motion.falling[i] && self.elapsed >= impact;
             if falling { unit.hp = 0; unit.guarding = false; }
             let dead = unit.dead();
             let Some(actor) = &mut unit.actor else { continue };
@@ -476,7 +544,7 @@ impl Battle {
             let flying = falling && !self.motion.flight[i].positions.is_empty();
             let (action,start) = match event {
                 Some(e) if flying => {
-                    let tick = ((time-self.motion.impact)/TICK) as usize;
+                    let tick = ((time-impact)/TICK) as usize;
                     let flight = &mut self.motion.flight[i];
                     while let Some(&(at,id)) = flight.sounds.get(flight.next_sound) {
                         if tick < at { break; }
@@ -484,12 +552,12 @@ impl Battle {
                         flight.next_sound += 1;
                     }
                     direction = (direction+((tick+1).saturating_sub(RECOIL_STEPS)%8) as u16)%8;
-                    (if e.guarded(i) { 9 } else { 8 },Some(self.motion.impact))
+                    (if e.guarded(i) { 9 } else { 8 },Some(impact))
                 }
                 Some(e) if self.motion.reacting(i,time) => {
-                    (if e.guarded(i) { 9 } else { 8 },Some(self.motion.impact))
+                    (if e.guarded(i) { 9 } else { 8 },Some(impact))
                 }
-                _ if falling => (10,Some(self.motion.impact+FALL_DELAY)),
+                _ if falling => (10,Some(impact+FALL_DELAY)),
                 Some(Event::Escape(pos,code)) if *pos == i
                     || (self.motion.escape_pet == Some(i) && time >= self.motion.impact) => {
                     direction ^= 4;
@@ -528,7 +596,7 @@ impl Battle {
                 }
                 Some(Event::Guard(pos)) if *pos == i => (9,None),
                 Some(e) if e.guarded(i) => (9,None),
-                Some(e) if e.hit(i) && time >= self.motion.impact => (8,Some(self.motion.impact)),
+                Some(e) if e.hit(i) && time >= impact => (8,Some(impact)),
                 _ if unit.guarding => (9,None),
                 _ => (0,None),
             };
@@ -561,7 +629,7 @@ impl Battle {
                     for frame in clip.frames.iter().take(last+1).skip(first) {
                         if flying { continue; }
                         let strike = (10000..20000).contains(&frame.event) && event.is_some_and(|e| e.acts(i));
-                        if strike && event.is_some_and(|e| e.missed(i)) { continue; }
+                        if strike && (!self.motion.shots.is_empty() || event.is_some_and(|e| e.missed(i))) { continue; }
                         if strike && time < self.motion.impact { self.motion.deferred.push(frame.sound()); }
                         else { effects.trigger(frame.sound()); }
                     }

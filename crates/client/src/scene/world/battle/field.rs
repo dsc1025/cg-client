@@ -107,7 +107,7 @@ impl Battle {
                 let curve = (phase*std::f32::consts::PI).sin();
                 pos = pos.lerp(other,phase)+vec2(0.0,if i == *owner { -9.0 } else { 9.0 })*curve*field.scale;
             }
-            let since = self.elapsed-self.motion.impact;
+            let since = self.elapsed-self.motion.hit_time(i);
             if let Some(hit) = event.results().iter().find(|hit| hit.victim() == i && hit.actor.is_some()) {
                 let source = hit.actor.unwrap_or(i);
                 if source < 20 && source != i {
@@ -151,9 +151,22 @@ impl Battle {
         hit.or(nearest)
     }
 
-    fn draw_projectiles(&self, field: &Field) {
+    fn draw_projectiles(&self, field: &Field, daylight: &Daylight) {
         let Some(record) = &self.playing else { return };
         if !record.event.ranged() || self.elapsed < self.motion.release || self.elapsed >= self.motion.impact { return; }
+        if !self.motion.shots.is_empty() {
+            let view = viewport();
+            let balls = self.motion.shots.iter().filter_map(|shot| {
+                let pos = shot.position(field,self.elapsed,self.motion.release)?;
+                let point = WorldPoint { x:pos.x-view.x,y:pos.y-view.y };
+                let a = &shot.actor;
+                let mut sprite = self.textures.actor(a.pack,&a.animation.clips[a.clip],a.player.index,point)?;
+                sprite.size *= field.scale;
+                Some(sprite)
+            });
+            daylight.draw(|| draw_sprites(&Camera::default(),view,balls));
+            return;
+        }
         let t = (self.elapsed-self.motion.release)/(self.motion.impact-self.motion.release);
         let s = field.scale;
         for hit in record.event.results() {
@@ -285,7 +298,7 @@ impl Battle {
                     };
                     if leaving { sprite.tint.a *= 1.0-elapsed; }
                 }
-                if self.playing.as_ref().is_some_and(|r| r.event.hit(i)) && (0.0..0.16).contains(&(self.elapsed-self.motion.impact)) {
+                if self.playing.as_ref().is_some_and(|r| r.event.hit(i)) && (0.0..0.16).contains(&(self.elapsed-self.motion.hit_time(i))) {
                     sprite.tint = RED;
                 }
                 if flight.is_none() && unit.dead() && (self.playing.is_none() || !self.motion.reacting(i,self.elapsed))
@@ -312,7 +325,7 @@ impl Battle {
             draw_sprites(&Camera::default(),view,sprites);
             if !airborne.is_empty() { draw_sprites(&Camera::default(),view,airborne); }
         });
-        self.draw_projectiles(&field);
+        self.draw_projectiles(&field,daylight);
         self.draw_action_cue(&field);
         for (pos,unit,color) in labels {
             let width = 42.0*scale;

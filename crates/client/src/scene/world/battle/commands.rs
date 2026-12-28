@@ -252,14 +252,22 @@ impl Battle {
             }
             let mouse = input.position.into();
             let field = Field::new(self.display_me);
-            let hit = if command(7).contains(mouse) { None } else { self.pick(&field,mouse,|_| true) };
+            let (dx,dy) = input.movement;
+            let highlighted = self.target.filter(|&i| input.left.pressed
+                && dx*dx+dy*dy <= 16.0 && self.target_allowed(i,action,cmd,*flags));
+            let hit = if command(7).contains(mouse) { None }
+                else { highlighted.or_else(|| self.pick(&field,mouse,|_| true)) };
             self.target = hit.and_then(|i| {
                 if self.target_allowed(i,action,cmd,*flags) { Some(i) }
                 else { self.pick(&field,mouse,|j| self.target_allowed(j,action,cmd,*flags)) }
             });
-            self.notice.clear();
-            if hit.is_some() && self.target.is_none() {
-                self.notice.push_str(if cmd == "H" { "请选择存活的敌方目标" } else { "无法选择该对象" });
+            if hit.is_some() || input.left.pressed {
+                self.notice.clear();
+                if hit.is_none() {
+                    self.notice.push_str("未选中目标，请点击角色或脚下");
+                } else if self.target.is_none() {
+                    self.notice.push_str(if cmd == "H" { "请选择存活的敌方目标" } else { "无法选择该对象" });
+                }
             }
             if !input.left.pressed { return Ok(()); }
             let Some(t) = self.target else { return Ok(()) };

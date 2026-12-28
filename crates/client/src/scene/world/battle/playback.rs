@@ -238,14 +238,17 @@ impl Battle {
     }
 
     fn resolve_impact(&mut self) {
-        if self.motion.resolved || self.elapsed < self.motion.impact { return; }
+        if self.motion.resolved { return; }
         let Some(record) = &self.playing else { return };
-        self.motion.resolved = true;
+        let first = self.motion.shots.iter().map(|s| s.arrival).fold(self.motion.impact,f32::min);
+        if self.elapsed < first { return; }
+        let previous = self.motion.processed.replace(self.elapsed);
+        self.motion.resolved = self.elapsed >= self.motion.impact;
         let event = &record.event;
         let field = super::Field::new(self.display_me);
         let mut changes = Vec::new();
         match event {
-            Event::Skill { caster,cost,index:0,.. } => {
+            Event::Skill { caster,cost,index:0,.. } if previous.is_none() => {
                 if let Some(unit) = self.units.get_mut(*caster).and_then(Option::as_mut) {
                     unit.mp = unit.mp.saturating_sub(*cost);
                 }
@@ -270,6 +273,8 @@ impl Battle {
             let flags = hit.flags;
             if matches!(event,Event::Item(6,..)) { continue; }
             let i = hit.victim();
+            let at = self.motion.hit_time(i);
+            if self.elapsed < at || previous.is_some_and(|time| time >= at) { continue; }
             if let Some(state) = hit.ailment && let Some(unit) = self.units.get_mut(i).and_then(Option::as_mut) {
                 unit.status &= !0x3f0;
                 if state > 0 { unit.status |= 0x10 << (state-1); }
