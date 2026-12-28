@@ -131,9 +131,10 @@ impl Resources {
             "50a","50b","51","52","60","61","","63","90","91","92","93","03a",
         ];
         for id in (101..=118).chain(131..=143).chain(151..=169).chain(171..=176)
-            .chain(180..=187).chain(190..=192).chain(198..=202).chain(204..=218).chain(251..=264).chain(266..=291).chain([51,57]) {
+            .chain(180..=187).chain(190..=192).chain(198..=202).chain(204..=218).chain(251..=264).chain(266..=291).chain(425..=432).chain([5,51,57,462,465]) {
             let suffix = if id % 2 == 1 { 'a' } else { 'b' };
             let file = match id {
+                5 => "cgnat04".into(),
                 51 | 57 => format!("cgsys{:02}", id-51),
                 101..=112 => format!("cgply{:02}{suffix}", (id - 101) / 2),
                 113..=116 => format!("cgply06{suffix}{}", 1 + (id - 113) / 2),
@@ -148,6 +149,10 @@ impl Resources {
                 201..=218 => format!("cgbtl{:02}", id-201),
                 288..=290 => format!("cgefc37{}", ['a','b','c'][(id-288) as usize]),
                 291 => "cgefc38".into(),
+                462 => "puk3_landing06".into(),
+                465 => "puk3_jump03".into(),
+                425..=432 => ["26ground_on","27ground_off","28_water_on","29_water_of",
+                    "30fire_on","31fire_of","32_wind_on","33_wind_off"][(id-425) as usize].into(),
                 _ => format!("cgefc{:02}", id - 251),
             };
             let path = root.join("bin/se").join(format!("{file}.wav"));

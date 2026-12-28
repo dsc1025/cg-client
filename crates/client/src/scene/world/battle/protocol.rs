@@ -3,17 +3,21 @@ use super::hex;
 pub(super) struct ResultEntry {
     pub actor: Option<usize>,
     pub target: usize,
+    pub cover: Option<usize>,
     pub flags: u32,
     pub amount: Option<u32>,
     pub physical: bool,
     pub gain: u32,
     pub ailment: Option<u32>,
+    pub thrown_item: Option<u32>,
 }
 
 pub(super) struct Visual {
     _image: u32,
     _level: u32,
     _parameter: u32,
+    pub summons: Vec<(usize,Snapshot)>,
+    pub appearance: Option<u32>,
     pub weapon: Option<u32>,
     pub animation: Option<u32>,
     pub effect: Option<u32>,
@@ -35,7 +39,7 @@ pub(super) enum Event {
     Item(u32,usize,Vec<ResultEntry>,bool),
     Mp(usize,u32),
     Fever(usize,u32),
-    Transform(usize,u32,bool),
+    Transform(usize,u32,bool,Option<u32>),
     Status(usize,u32,u32),
     Recovery(usize),
     Message(String),
@@ -49,6 +53,7 @@ pub(super) enum Event {
     Other,
 }
 
+#[derive(Clone)]
 pub(super) struct Snapshot {
     pub name: String,
     pub image: u32,
@@ -88,7 +93,7 @@ fn plain(s: &str) -> Option<u32> {
     hex(s)
 }
 
-fn results(mut f: &[&str], mut actor: Option<usize>, combination: Option<usize>, physical: bool, bomb: bool) -> Vec<ResultEntry> {
+fn results(mut f: &[&str], mut actor: Option<usize>, combination: Option<usize>, physical: bool, skill: Option<u32>) -> Vec<ResultEntry> {
     let mut entries = Vec::new();
     while let Some((&field,rest)) = f.split_first() {
         f = rest;
@@ -97,7 +102,7 @@ fn results(mut f: &[&str], mut actor: Option<usize>, combination: Option<usize>,
             if let [flags,amount,tail @ ..] = f
                 && let (Some(flags),Some(amount)) = (tagged(flags,'f'),tagged(amount,'d')) {
                 let (actor,target) = combination.map_or((actor,pos),|target| (Some(pos),target));
-                entries.push(ResultEntry { gain:0, ailment:None, actor, target, flags, amount:Some(amount), physical:combination.is_some() });
+                entries.push(ResultEntry { gain:0, thrown_item:None, cover:None, ailment:None, actor, target, flags, amount:Some(amount), physical:combination.is_some() });
                 f = tail;
             } else { actor = Some(pos); }
             continue;
@@ -110,12 +115,32 @@ fn results(mut f: &[&str], mut actor: Option<usize>, combination: Option<usize>,
             });
             if amount.is_some() { f = &f[1..]; }
             let mut ailment = None;
-            if bomb && let [state,applied,_,image,tail @ ..] = f
-                && let (Some(state),Some(applied),Some(_)) = (plain(state),plain(applied),plain(image)) {
+            let mut thrown_item = None;
+            if matches!(skill,Some(200200..=200210)) && let [state,applied,_,item,tail @ ..] = f
+                && let (Some(state),Some(applied),Some(item)) = (plain(state),plain(applied),plain(item)) {
+                thrown_item = Some(item);
                 if applied == 1 && state <= 6 { ailment = Some(state); }
                 f = tail;
             }
-            entries.push(ResultEntry { gain:0, ailment, actor, target, flags:flags.unwrap_or(0), amount, physical:physical && amount.is_some() });
+            let flags = flags.unwrap_or(0);
+            let mut cover = None;
+            if physical && flags & 0x200 != 0 && let Some(&slot) = f.first()
+                && let Some(i) = plain(slot).and_then(position).filter(|&i| i < 20) {
+                cover = Some(i);
+                f = &f[1..];
+            }
+            if physical && flags & 0x80010 == 0x80000 && let Some(id) = skill {
+                match id/100 {
+                    75..=80 => ailment = Some(id/100-74),
+                    259 => ailment = Some(1),
+                    94 => if let Some(&state) = f.first() && let Some(n @ 1..=6) = plain(state) {
+                        ailment = Some(n);
+                        f = &f[1..];
+                    },
+                    _ => {}
+                }
+            }
+            entries.push(ResultEntry { gain:0, thrown_item, cover, ailment, actor, target, flags, amount, physical:physical && amount.is_some() });
             continue;
         }
         if let Some(gain) = tagged(field,'b') {
@@ -132,9 +157,9 @@ fn results(mut f: &[&str], mut actor: Option<usize>, combination: Option<usize>,
             });
             if amount.is_some() { f = &f[1..]; }
             let (actor,target) = combination.map_or((actor,pos),|target| (Some(pos),target));
-            entries.push(ResultEntry { gain:0, ailment:None, actor, target, flags, amount, physical:combination.is_some() });
+            entries.push(ResultEntry { gain:0, thrown_item:None, cover:None, ailment:None, actor, target, flags, amount, physical:combination.is_some() });
         } else if let Some(amount) = f.first().and_then(|v| tagged(v,'d')) {
-            entries.push(ResultEntry { gain:0, ailment:None, actor, target:pos, flags:0, amount:Some(amount), physical:false });
+            entries.push(ResultEntry { gain:0, thrown_item:None, cover:None, ailment:None, actor, target:pos, flags:0, amount:Some(amount), physical:false });
             f = &f[1..];
         }
     }
@@ -155,23 +180,45 @@ fn event(f: &[&str]) -> Option<Event> {
             let caster = position(tagged(body[start],'a')?)?;
             let weapon = tagged(body[0],'w');
             let animation = if start > 0 && weapon.is_none() { Some(plain(body[0])?) } else { None };
-            let visual = Visual {
+            let mut visual = Visual {
+                summons:Vec::new(), appearance:None,
                 _image:tag(3,'i')?, _level:tag(4,'l')?, _parameter:tag(5,'p')?,
                 weapon, animation, effect:if start == 2 { Some(plain(body[1])?) } else { None },
             };
             if id == 0x66bc && body.get(start+1) == Some(&"dFFFFFFFF") {
                 Event::Appearance(caster,hex(body.get(start+2)?)?)
             } else {
-                let mut results = results(&body[start+1..],Some(caster),None,animation.is_none(),(200200..=200210).contains(&id));
+                let payload = &body[start+1..];
+                let mut results = match id/100 {
+                    93 => {
+                        let mut rest = payload;
+                        while !rest.is_empty() && rest[0] != "FF" {
+                            let packet = rest.get(..9)?;
+                            let slot = plain(packet[0]).and_then(position).filter(|&i| i < 20)?;
+                            let mut fields = ["";8];
+                            fields.copy_from_slice(&packet[1..]);
+                            fields[1] = fields[1].strip_prefix('a')?;
+                            visual.summons.push((slot,snapshot(&fields,false)?));
+                            rest = &rest[9..];
+                        }
+                        Vec::new()
+                    }
+                    263 => {
+                        tagged(payload.first()?,'d').and_then(position)?;
+                        visual.appearance = Some(plain(payload.get(1)?)?);
+                        Vec::new()
+                    }
+                    _ => results(payload,Some(caster),None,animation.is_none(),Some(id)),
+                };
                 if id/100 == 12 && let Some(amount) = body.get(start+1).and_then(|v| tagged(v,'d')) {
                     results.clear();
-                    results.push(ResultEntry { gain:0, ailment:None, actor:Some(caster), target:caster, flags:0, amount:Some(amount), physical:false });
+                    results.push(ResultEntry { gain:0, thrown_item:None, cover:None, ailment:None, actor:Some(caster), target:caster, flags:0, amount:Some(amount), physical:false });
                 }
                 Event::Skill { id, cost, caster, visual, results, index:0 }
             }
         }
         "CMB" => {
-            let mut results = results(f.get(2..)?,None,Some(pos(1,'d')?),true,false);
+            let mut results = results(f.get(2..)?,None,Some(pos(1,'d')?),true,None);
             if results.is_empty() { return None; }
             for i in 0..results.len() {
                 let victim = results[i].victim();
@@ -194,10 +241,10 @@ fn event(f: &[&str]) -> Option<Event> {
             let kind = tag(1,'e')?;
             let actor = pos(2,'r').or_else(|| pos(2,'a'))?;
             let targets = if kind == 6 {
-                vec![ResultEntry { gain:0, ailment:None, actor:Some(actor), target:pos(3,'d')?, flags:num(4)?, amount:None, physical:false }]
+                vec![ResultEntry { gain:0, thrown_item:None, cover:None, ailment:None, actor:Some(actor), target:pos(3,'d')?, flags:num(4)?, amount:None, physical:false }]
             } else {
                 let start = if kind == 0 { 4 } else { 3 };
-                results(f.get(start..)?,Some(actor),None,false,false)
+                results(f.get(start..)?,Some(actor),None,false,None)
             };
             Event::Item(kind,actor,targets,kind == 0 && num(3)? == 1)
         }
@@ -210,7 +257,8 @@ fn event(f: &[&str]) -> Option<Event> {
         }
         "ANR" => Event::Recovery(pos(1,'a')?),
         "CHT" => Event::Message(f.get(5)?.to_string()),
-        "REB" => Event::Transform(pos(1,'a')?,tag(3,'g')?,tag(2,'f')? & 0x80000 != 0),
+        "REB" => Event::Transform(pos(1,'a')?,tag(3,'g')?,tag(2,'f')? & 0x80000 != 0,
+            tag(4,'a').filter(|&element| element < 4)),
         "CBC" => Event::Update(position(num(1)?)?,[num(2)?,num(3)?,num(4)?,num(5)?,num(6)?]),
         "RID" => {
             let rider = if f.len() >= 14 { Some(snapshot(&f[5..],true)?) } else { None };

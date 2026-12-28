@@ -1,4 +1,4 @@
-use super::{Battle,Event,Operations,Resources,Snapshot,Step,Unit,online,GOLD};
+use super::{Battle,Effects,Event,Operations,Resources,Snapshot,Step,Unit,online,GOLD};
 use super::protocol::ResultEntry;
 
 use macroquad::prelude::{Color,Vec2,WHITE,ORANGE,SKYBLUE,LIME,VIOLET};
@@ -17,7 +17,7 @@ pub(super) struct Number {
 
 impl ResultEntry {
     pub(super) fn victim(&self) -> usize {
-        if self.flags & 0x12000 != 0 { self.actor.unwrap_or(self.target) } else { self.target }
+        if self.flags & 0x12000 != 0 { self.actor.unwrap_or(self.target) } else { self.cover.unwrap_or(self.target) }
     }
 }
 
@@ -26,7 +26,7 @@ fn companion(i: usize) -> usize { i/10*10+(i+5)%10 }
 impl Snapshot {
     fn unit(self, resources: &Resources) -> Unit {
         Unit {
-            guarding:false,
+            guarding:false, spirit:None, spirit_layers:Vec::new(),
             name:self.name, level:self.level, hp:self.hp, max_hp:self.max_hp,
             mp:self.mp, max_mp:self.max_mp, status:self.status, _image:self.image,
             _weapon:0, _extra:0, _head:[0;6], actor:online::actor(resources,self.image),
@@ -36,7 +36,8 @@ impl Snapshot {
 
 impl Event {
     fn multi_strike(&self) -> bool {
-        matches!(self,Self::Skill { id,results,.. } if !matches!(*id,400..=499|200200..=200210)
+        matches!(self,Self::Skill { id,visual,results,.. } if !matches!(*id,400..=499|200200..=200210|200500..=200509)
+            && !(matches!(id/100,73|266) && matches!(visual.weapon,Some(1|2)) && results.iter().all(|h| h.flags & 0x10 == 0))
             && results.first().is_some_and(|hit| hit.physical))
     }
 
@@ -84,7 +85,7 @@ impl Event {
     pub(super) fn acts(&self, i: usize) -> bool {
         match self {
             Self::Skill { caster,results,.. } if results.is_empty() => *caster == i,
-            Self::Item(_,actor,_,_) => *actor == i,
+            Self::Item(_,actor,_,_) | Self::Pet(actor,_) => *actor == i,
             _ => self.results().iter().any(|hit| hit.actor == Some(i)),
         }
     }
@@ -94,7 +95,7 @@ impl Event {
     }
 
     pub(super) fn guarded(&self, i: usize) -> bool {
-        self.results().iter().any(|hit| hit.target == i && hit.physical && hit.flags & 4 != 0)
+        self.results().iter().any(|hit| hit.cover.unwrap_or(hit.target) == i && hit.physical && hit.flags & 4 != 0)
     }
 
     pub(super) fn hit(&self, i: usize) -> bool {
@@ -105,9 +106,10 @@ impl Event {
     }
 
     pub(super) fn ranged(&self) -> bool {
+        if self.results().first().is_some_and(|h| h.physical && h.flags & 0x10 != 0) { return false; }
         match self {
             Self::Skill { id,visual,.. } => matches!(visual.weapon,Some(1..=3)) ||
-                matches!(id/100,4|95) || matches!(*id,0x30e08..=0x30e12),
+                matches!(id/100,4|95|267|2005) || matches!(*id,0x30e08..=0x30e12),
             Self::Item(6,..) => true,
             _ => false,
         }
@@ -128,6 +130,7 @@ impl Event {
             Self::Skill { .. } if self.results().iter().any(|hit| hit.physical && hit.flags & 0x10 != 0) => "反击",
             Self::Skill { .. } if self.results().iter().any(|hit| hit.physical && hit.flags & 0x200 != 0) => "护卫",
             Self::Skill { id,.. } => match id/100 {
+                2005 => "追月", 400 => "突风", 401 => "アシッド", 402 => "バリア",
                 2002 => "投掷炸弹", 73 => "攻击", 1 => "诸刃", 3 => "乾坤一掷", 4 => "气功弹",
                 50 => "大地的祈祷", 51 => "海洋的祈祷", 52 => "火焰的祈祷", 53 => "云群的祈祷",
                 64 => "恢复魔法", 65 => "强力恢复魔法", 66 => "超强恢复魔法", 67 => "洁净魔法",
@@ -136,7 +139,27 @@ impl Event {
                 23 => "强力陨石魔法", 24 => "强力冰冻魔法", 25 => "强力火焰魔法", 26 => "强力风刃魔法",
                 27 => "超强陨石魔法", 28 => "超强冰冻魔法", 29 => "超强火焰魔法", 30 => "超强风刃魔法",
                 31 => "吸血魔法", 61 => "补血魔法", 62 => "强力补血魔法", 63 => "超强补血魔法",
-                68 => "气绝回复", 81 => "吸血攻击", 95 => "乱射", _ => "使用技能",
+                7 => "护卫", 8 => "圣盾", 9 => "阳炎", 10 => "攻击魔法防御", 11 => "反击",
+                32..=49 => [
+                    "中毒魔法","昏睡魔法","石化魔法","酒醉魔法","混乱魔法","遗忘魔法",
+                    "强力中毒魔法","强力昏睡魔法","强力石化魔法","强力酒醉魔法","强力混乱魔法","强力遗忘魔法",
+                    "超强中毒魔法","超强昏睡魔法","超强石化魔法","超强酒醉魔法","超强混乱魔法","超强遗忘魔法",
+                ][(id/100-32) as usize],
+                54 => "属性反转", 55 => "攻击反弹", 56 => "魔法反弹", 57 => "攻击吸收",
+                58 => "魔法吸收", 59 => "攻击无效", 60 => "魔法无效", 68 => "气绝回复",
+                75..=80 => ["毒性攻击","昏睡攻击","石化攻击","酒醉攻击","混乱攻击","遗忘攻击"][(id/100-75) as usize],
+                81 => "吸血攻击", 82 => "舍命的一击", 83 => "献祭", 84 => "掠夺经验值",
+                85 => "破坏装备", 86 => "单体即死", 87 => "金钱攻击", 88 => "魔法封印",
+                93 => "召唤", 94 => "混乱攻击", 95 => "乱射",
+                257 => "戒骄戒躁", 258 => "一击必中", 259 => "毒击", 260 => "一石二鸟",
+                261 => "骑士之誉", 262 => "迅速果断", 264 => "虚死为上", 265 => "骑乘",
+                98 => "华尔滋", 99 => "捷舞", 100 => "霹雳舞", 101 => "黏巴达舞",
+                102 => "灵魂舞", 103 => "啪啦啪啦舞", 104 => "浩室舞", 105 if *id == 10500 => "挑衅",
+                105 => "飞燕乱舞", 106 => "分身", 107 => "看穿", 112 => "狮子吼",
+                72 => "窃盗", 74 => "防御", 160 => "定点移动", 221 => "变装", 222 => "变身",
+                403 => "座骑", 404 => "人宠合击ATK", 406 => "人宠合击MND",
+                266 => "因果报应", 267 => "精神冲击波",
+                96 => "暗杀", 97 => "大地之怒", 263 => "羊头狗肉", _ => "使用技能",
             },
             Self::Combination { .. } => "合击",
             Self::Escape(_,0) => "逃跑失败",
@@ -157,8 +180,8 @@ impl Event {
             Self::Status(..) => "状态变化",
             Self::Recovery(_) => "状态恢复",
             Self::Appearance(..) => "形象变化",
-            Self::Transform(_,_,true) => "精灵变身",
-            Self::Transform(_,_,false) => "解除精灵变身",
+            Self::Transform(_,_,true,_) => "精灵变身",
+            Self::Transform(_,_,false,_) => "解除精灵变身",
             Self::Ride(..) => "骑乘变化",
             Self::Guardian(..) => "守护变化",
             Self::PetLeave(_) => "宠物离场",
@@ -182,6 +205,19 @@ impl Battle {
 
     fn apply(&mut self, event: Event, resources: &Resources, ops: &mut Operations) {
         match event {
+            Event::Skill { id,caster,visual,results,.. } => {
+                if matches!(id/100,400|402) {
+                    for hit in results {
+                        if hit.target >= 20 || hit.flags != 0x80001 { continue; }
+                        self.units[hit.target] = None;
+                        if self.target == Some(hit.target) { self.target = None; }
+                    }
+                }
+                if let Some(image) = visual.appearance && let Some(unit) = self.unit(caster) {
+                    unit._image = image;
+                    unit.actor = online::actor(resources,image);
+                }
+            }
             Event::Guard(i) => if let Some(unit) = self.unit(i) { unit.guarding = true; },
             Event::Mp(i,cost) => {
                 if let Some(unit) = self.unit(i) { unit.mp = unit.mp.saturating_sub(cost); }
@@ -199,15 +235,25 @@ impl Battle {
             Event::Clear(positions) => for i in positions {
                 if let Some(slot) = self.slot(i) { *slot = None; }
             },
-            Event::Pet(i,pet) if i < 20 => self.units[companion(i)] = pet.map(|s| s.unit(resources)),
+            Event::Pet(i,None) if i < 20 => self.units[companion(i)] = None,
             Event::PetLeave(i) if i < 20 => self.units[i] = None,
 
             Event::Recovery(i) => if let Some(unit) = self.unit(i) { unit.status &= !0x3f0; },
             Event::Message(text) => if !text.is_empty() { ops.action(text,GOLD); },
             Event::Fever(i,cost) if i == self.display_me => self.fever = self.fever.saturating_sub(cost),
-            Event::Transform(i,image,active) => {
+            Event::Transform(i,image,active,element) => {
                 if i == self.display_me { self.transformed = active; }
                 if let Some(unit) = self.unit(i) {
+                    unit.spirit = if active { element } else { None };
+                    unit.spirit_layers.clear();
+                    if let Some(element) = unit.spirit {
+                        for (n,offset) in [2.0,1.0,-1.0,-2.0].into_iter().enumerate() {
+                            let id = 0x1af5a+element*12+n as u32;
+                            if let Some(layer) = online::actor(resources,id) {
+                                unit.spirit_layers.push((offset,layer));
+                            }
+                        }
+                    }
                     unit._image = image;
                     unit.actor = online::actor(resources,image);
                 }
@@ -237,10 +283,10 @@ impl Battle {
         }
     }
 
-    fn resolve_impact(&mut self) {
+    fn resolve_impact(&mut self, resources: &Resources) {
         if self.motion.resolved { return; }
         let Some(record) = &self.playing else { return };
-        let first = self.motion.shots.iter().map(|s| s.arrival).fold(self.motion.impact,f32::min);
+        let first = (0..record.event.results().len()).map(|n| self.motion.result_time(n)).fold(self.motion.impact,f32::min);
         if self.elapsed < first { return; }
         let previous = self.motion.processed.replace(self.elapsed);
         self.motion.resolved = self.elapsed >= self.motion.impact;
@@ -248,7 +294,13 @@ impl Battle {
         let field = super::Field::new(self.display_me);
         let mut changes = Vec::new();
         match event {
-            Event::Skill { caster,cost,index:0,.. } if previous.is_none() => {
+            Event::Pet(owner,Some(pet)) if *owner < 20 && previous.is_none() => {
+                self.units[companion(*owner)] = Some(pet.clone().unit(resources));
+            }
+            Event::Skill { caster,cost,visual,index:0,.. } if previous.is_none() => {
+                for (slot,snapshot) in &visual.summons {
+                    self.units[*slot] = Some(snapshot.clone().unit(resources));
+                }
                 if let Some(unit) = self.units.get_mut(*caster).and_then(Option::as_mut) {
                     unit.mp = unit.mp.saturating_sub(*cost);
                 }
@@ -269,11 +321,12 @@ impl Battle {
             }
             _ => {}
         }
-        for hit in event.results() {
-            let flags = hit.flags;
+        for (n,hit) in event.results().iter().enumerate() {
+            let mut flags = hit.flags;
             if matches!(event,Event::Item(6,..)) { continue; }
             let i = hit.victim();
-            let at = self.motion.hit_time(i);
+            let at = self.motion.result_time(n);
+            if at < self.motion.hit_time(i) { flags &= !0x60; }
             if self.elapsed < at || previous.is_some_and(|time| time >= at) { continue; }
             if let Some(state) = hit.ailment && let Some(unit) = self.units.get_mut(i).and_then(Option::as_mut) {
                 unit.status &= !0x3f0;
@@ -296,6 +349,8 @@ impl Battle {
                 Event::Item(0,_,_,mp) => if *mp { Change::RestoreMp } else { Change::Heal },
                 _ if flags & 0x30048000 != 0 => Change::Block,
                 _ if flags & 0x24000 != 0 => Change::Heal,
+                Event::Skill { id,visual,.. } if (id/100 == 68 || visual.effect == Some(11))
+                    && flags & 0x80000 == 0 => continue,
                 Event::Skill { id,visual,.. } if matches!(id/100,12|61..=63|68|83|223)
                     || matches!(visual.effect,Some(11|13)) => Change::Heal,
                 Event::Skill { id,.. } if id/100 == 84 => Change::Experience,
@@ -349,17 +404,17 @@ impl Battle {
         }
     }
 
-    pub(super) fn advance(&mut self, dt: f32, resources: &Resources, ops: &mut Operations) {
+    pub(super) fn advance(&mut self, dt: f32, resources: &Resources, ops: &mut Operations, effects: &mut Effects) {
         self.numbers.retain_mut(|n| { n.age += dt; n.age < 0.84 });
         if self.playing.is_some() {
             self.elapsed = self.motion.advance_time(self.elapsed,dt);
-            self.resolve_impact();
+            self.resolve_impact(resources);
             if self.elapsed < self.motion.duration() { return; }
-            self.finish_motion();
+            self.finish_motion(dt,effects);
             self.elapsed = 0.0;
             if let Some(record) = &mut self.playing && record.event.next_strike(&self.units) {
                 self.start_motion(resources);
-                self.resolve_impact();
+                self.resolve_impact(resources);
                 return;
             }
             if let Some(record) = self.playing.take() { self.apply(record.event,resources,ops); }
@@ -373,6 +428,8 @@ impl Battle {
                         if let (Some(old),Some(new)) = (old,new)
                             && old.dead() == new.dead() && old.name == new.name && old._image == new._image
                             && old.actor.is_some() {
+                            new.spirit = old.spirit;
+                            new.spirit_layers = std::mem::take(&mut old.spirit_layers);
                             new.actor = old.actor.take();
                         }
                     }
@@ -391,7 +448,7 @@ impl Battle {
                     if !record.event.label().is_empty() {
                         self.playing = Some(record);
                         self.start_motion(resources);
-                        self.resolve_impact();
+                        self.resolve_impact(resources);
                         break;
                     }
                     self.apply(record.event,resources,ops);

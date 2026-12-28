@@ -15,6 +15,8 @@ use protocol::{Event, Record, Snapshot};
 
 struct Unit {
     guarding: bool,
+    spirit: Option<u32>,
+    spirit_layers: Vec<(f32,Actor)>,
     name: String,
     level: u32,
     hp: u32,
@@ -86,6 +88,7 @@ pub struct Battle {
     playing: Option<Record>,
     elapsed: f32,
     motion: motion::Timing,
+    lingering: Vec<motion::Burst>,
     numbers: Vec<playback::Number>,
     finished: bool,
     settle_age: f32,
@@ -125,6 +128,8 @@ impl Battle {
             for (value,field) in head.iter_mut().zip(&f[11..]) { *value = hex(field)?; }
             units[pos] = Some(Unit {
                 guarding: false,
+                spirit: None,
+                spirit_layers: Vec::new(),
                 name: f[1].replace("\\z","|").replace("\\c",",").replace("\\n","\n").replace("\\y","\\"),
                 level: hex(f[4])?, hp: hex(f[5])?, max_hp: hex(f[6])?, mp: hex(f[7])?,
                 max_mp: hex(f[8])?, status: hex(f[9])?, _extra: hex(f[10])?,
@@ -303,7 +308,7 @@ impl Battle {
     }
 
     fn animate(&mut self, resources: &mut Resources, dt: f32, effects: &mut Effects, ops: &mut Operations) {
-        self.advance(dt.min(0.1),resources,ops);
+        self.advance(dt.min(0.1),resources,ops,effects);
         if self.units.iter().any(Option::is_some) { self.entrance = (self.entrance+dt).min(0.32); }
         self.textures.indexed = true;
         self.textures.begin();

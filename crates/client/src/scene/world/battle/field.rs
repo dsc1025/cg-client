@@ -35,6 +35,11 @@ impl Field {
         delta.normalize_or_zero()*(delta.length()-44.0*self.scale).max(0.0)
     }
 
+    pub(super) fn cover_point(&self, target: usize, actor: Option<usize>) -> Vec2 {
+        let pos = self.point(target);
+        pos+(self.point(actor.unwrap_or(target))-pos).normalize_or_zero()*16.0*self.scale
+    }
+
     pub(super) fn point(&self, pos: usize) -> Vec2 {
         let column = [0.0,-1.0,1.0,-2.0,2.0][pos%5];
         let rear = pos%10 < 5;
@@ -107,9 +112,17 @@ impl Battle {
                 let curve = (phase*std::f32::consts::PI).sin();
                 pos = pos.lerp(other,phase)+vec2(0.0,if i == *owner { -9.0 } else { 9.0 })*curve*field.scale;
             }
-            let since = self.elapsed-self.motion.hit_time(i);
-            if let Some(hit) = event.results().iter().find(|hit| hit.victim() == i && hit.actor.is_some()) {
-                let source = hit.actor.unwrap_or(i);
+            let at = self.motion.reaction_time(i,self.elapsed);
+            let since = self.elapsed-at;
+            if let Some(hit) = event.results().iter().enumerate().find_map(|(n,hit)|
+                (hit.victim() == i && hit.actor.is_some() && self.motion.result_time(n) == at)
+                    .then_some(hit)) {
+                if hit.cover == Some(i) && hit.target < 20 {
+                    let approach = (1.0+since/0.18).clamp(0.0,1.0);
+                    let back = ((self.motion.duration()-self.elapsed)/0.18).clamp(0.0,1.0);
+                    pos = pos.lerp(field.cover_point(hit.target,hit.actor),approach.min(back));
+                }
+                let source = if hit.flags & 0x12000 != 0 { hit.cover.unwrap_or(hit.target) } else { hit.actor.unwrap_or(i) };
                 if source < 20 && source != i {
                     let axis = (field.point(i)-field.point(source)).normalize_or_zero();
                     if hit.physical && hit.flags & 0x108 != 0 {
@@ -153,20 +166,23 @@ impl Battle {
 
     fn draw_projectiles(&self, field: &Field, daylight: &Daylight) {
         let Some(record) = &self.playing else { return };
-        if !record.event.ranged() || self.elapsed < self.motion.release || self.elapsed >= self.motion.impact { return; }
+        if !record.event.ranged() || self.elapsed < self.motion.release { return; }
         if !self.motion.shots.is_empty() {
             let view = viewport();
             let balls = self.motion.shots.iter().filter_map(|shot| {
-                let pos = shot.position(field,self.elapsed,self.motion.release)?;
+                let pos = shot.position(field,self.elapsed)?;
                 let point = WorldPoint { x:pos.x-view.x,y:pos.y-view.y };
-                let a = &shot.actor;
-                let mut sprite = self.textures.actor(a.pack,&a.animation.clips[a.clip],a.player.index,point)?;
+                let mut sprite = match &shot.visual {
+                    motion::Projectile::Ball(a) | motion::Projectile::Missile(a,..) => self.textures.actor(a.pack,&a.animation.clips[a.clip],a.player.index,point)?,
+                    motion::Projectile::Weapon(_,key) | motion::Projectile::Bomb(_,key) => self.textures.get((*key)?)?.sprite(point,Layer::Object),
+                };
                 sprite.size *= field.scale;
                 Some(sprite)
             });
             daylight.draw(|| draw_sprites(&Camera::default(),view,balls));
             return;
         }
+        if self.elapsed >= self.motion.impact { return; }
         let t = (self.elapsed-self.motion.release)/(self.motion.impact-self.motion.release);
         let s = field.scale;
         for hit in record.event.results() {
@@ -189,7 +205,7 @@ impl Battle {
                     draw_circle(p.x,p.y,5.0*s,DARKGRAY);
                     draw_circle(p.x,p.y-5.0*s,2.0*s,ORANGE);
                 }
-                Event::Skill { id,.. } if id/100 == 4 => {
+                Event::Skill { id,.. } if matches!(id/100,4|2005) => {
                     draw_circle(p.x,p.y,6.0*s,SKYBLUE);
                     draw_circle(p.x,p.y,4.0*s,WHITE);
                 }
@@ -212,6 +228,7 @@ impl Battle {
     fn draw_action_cue(&self, field: &Field) {
         let Some(record) = &self.playing else { return };
         let phase = (self.elapsed/self.motion.duration()).clamp(0.0,1.0);
+        if !self.motion.bursts.is_empty() && matches!(record.event,Event::Pet(..)|Event::Transform(..)) { return; }
         let ring = |i: usize, color: Color, progress: f32| {
             if i >= 20 { return; }
             let p = field.point(i);
@@ -228,14 +245,15 @@ impl Battle {
             Event::Pet(i,pet) if *i < 20 => ring(i/10*10+(i+5)%10,SKYBLUE,if pet.is_some() { phase } else { 1.0-phase }),
             Event::PetLeave(i) => ring(*i,SKYBLUE,1.0-phase),
             Event::Transform(i,..) | Event::Appearance(i,_) | Event::Equipment(i,_) => ring(*i,GOLD,phase),
-            Event::Ride(i,j,..) => { ring(*i,GOLD,phase); ring(*j,SKYBLUE,1.0-phase); }
+            Event::Ride(i,j,..) if self.motion.ride.is_none() => { ring(*i,GOLD,phase); ring(*j,SKYBLUE,1.0-phase); }
             Event::Item(6,_,hits,_) if self.elapsed >= self.motion.impact => {
                 if let Some(hit) = hits.first() { ring(hit.target,GOLD,1.0-phase); }
             }
             Event::Item(7,i,..) => ring(*i,GOLD,phase),
             Event::Item(0,_,hits,mp) => for hit in hits { ring(hit.target,if *mp { SKYBLUE } else { LIME },phase); },
             Event::Recovery(i) => ring(*i,LIME,phase),
-            Event::Skill { id,.. } if matches!(id/100,12|64..=66|68|223) => {
+            Event::Skill { id,.. } if matches!(id/100,12|64..=66|68|223)
+                && self.motion.bursts.iter().all(|b| !matches!(b.actor.animation.id,110060|110176..=110179|0x1b1ab)) => {
                 for hit in record.event.results() { ring(hit.target,LIME,phase); }
             }
             _ => {}
@@ -257,12 +275,29 @@ impl Battle {
         let scale = field.scale;
         let view = viewport();
         let mut sprites = Vec::new();
+        let mut field_effects = Vec::new();
+        let mut impacts = Vec::new();
         let mut airborne = Vec::new();
         let mut labels = Vec::new();
+        if let Some(ride) = &self.motion.ride {
+            let positions = ride.positions(&field,self.elapsed);
+            for (index,actor) in ride.actors.iter().enumerate() {
+                let pos = positions[index];
+                let ground = if index == 0 { field.point(ride.rider) } else { pos };
+                draw_ellipse(ground.x,ground.y,21.0*scale,7.0*scale,0.0,Color::new(0.0,0.0,0.0,0.4));
+                let point = WorldPoint { x:pos.x-view.x,y:pos.y-view.y };
+                if let Some(mut sprite) = self.textures.actor(actor.pack,&actor.animation.clips[actor.clip],actor.player.index,point) {
+                    sprite.size *= scale;
+                    if index == 0 { airborne.push(sprite); } else { sprites.push(sprite); }
+                }
+            }
+        }
         let input_actor = self.action().filter(|&a| !self.blocked(a)).map(|a|
             if a == Action::Pet { self.pet_position() } else { self.display_me });
         for (i,unit) in self.units.iter().enumerate() {
             let Some(unit) = unit else { continue };
+            if self.motion.ride.as_ref().is_some_and(|r| r.rider == i || r.pet == i) { continue; }
+            let scale = if self.playing.is_some() { scale*self.motion.summon_scale(i,self.elapsed) } else { scale };
             let mut pos = self.feet(&field,i);
             let selected = self.highlighted(i);
             let color = if selected { GOLD } else if i/10 == field.side { SKYBLUE } else { PINK };
@@ -292,38 +327,69 @@ impl Battle {
                 if let Some(record) = &self.playing {
                     let elapsed = self.elapsed/self.motion.duration();
                     let leaving = match &record.event {
-                        Event::Pet(owner,None) => *owner < 20 && i == owner/10*10+(owner+5)%10,
                         Event::PetLeave(pos) => i == *pos,
                         _ => false,
                     };
                     if leaving { sprite.tint.a *= 1.0-elapsed; }
                 }
-                if self.playing.as_ref().is_some_and(|r| r.event.hit(i)) && (0.0..0.16).contains(&(self.elapsed-self.motion.hit_time(i))) {
+                if self.playing.as_ref().is_some_and(|r| r.event.hit(i)) && (0.0..0.16).contains(&(self.elapsed-self.motion.reaction_time(i,self.elapsed))) {
                     sprite.tint = RED;
                 }
                 if flight.is_none() && unit.dead() && (self.playing.is_none() || !self.motion.reacting(i,self.elapsed))
                     && unit.actor.as_ref().is_some_and(|a| a.animation.clips[a.clip].action != 10) {
                     sprite.tint.a = 0.4;
                 }
+                if !unit.dead() {
+                    for (offset,layer) in &unit.spirit_layers {
+                        let point = WorldPoint { x:feet.x,y:feet.y+offset*scale };
+                        if let Some(mut effect) = self.textures.actor(layer.pack,&layer.animation.clips[0],layer.player.index,point) {
+                            effect.size *= scale;
+                            effect.tint.a *= sprite.tint.a;
+                            sprites.push(effect);
+                        }
+                    }
+                }
                 if flight.is_some() { airborne.push(sprite); } else { sprites.push(sprite); }
             } else { draw_circle(pos.x,pos.y-15.0*scale,10.0*scale,color); }
         }
-        if self.playing.is_some() {
-            for burst in self.motion.bursts.iter().filter(|b| b.visible) {
-                let actor = &burst.actor;
-                for &i in &burst.targets {
-                    let pos = self.feet(&field,i);
+        if self.playing.is_some() || !self.lingering.is_empty() {
+            if self.playing.is_some() && let Some(quake) = &self.motion.quake {
+                for stone in &quake.stones {
+                    let actor = &quake.actors[stone.variant];
+                    let pos = field.point(stone.slot)+stone.offset*scale;
                     let point = WorldPoint { x:pos.x-view.x,y:pos.y-view.y };
-                    if let Some(mut sprite) = self.textures.actor(actor.pack,&actor.animation.clips[0],actor.player.index,point) {
+                    if let Some(mut sprite) = self.textures.actor(actor.pack,&actor.animation.clips[0],stone.frame,point) {
                         sprite.size *= scale;
                         sprites.push(sprite);
                     }
                 }
             }
+            for burst in self.motion.bursts.iter().chain(&self.lingering).filter(|b| b.visible) {
+                let actor = &burst.actor;
+                for &i in &burst.targets {
+                    let pos = if burst.field_effect() { field.center }
+                        else if let Some(offset) = burst.displacement { field.point(i)+offset*scale }
+                        else { self.feet(&field,i)+burst.hit_offset.unwrap_or(Vec2::ZERO)*scale };
+                    let point = WorldPoint { x:pos.x-view.x,y:pos.y-view.y };
+                    let mut draw = |offset: Vec2,frame| {
+                        let p = WorldPoint { x:point.x+offset.x*scale,y:point.y+offset.y*scale };
+                        if let Some(mut sprite) = self.textures.actor(actor.pack,&actor.animation.clips[actor.clip],frame,p) {
+                            sprite.size *= scale;
+                            if burst.field_effect() { field_effects.push(sprite); }
+                            else if burst.hit_offset.is_some() { impacts.push(sprite); }
+                            else { sprites.push(sprite); }
+                        }
+                    };
+                    if burst.offsets.is_empty() { draw(Vec2::ZERO,actor.player.index); }
+                    else { for &(offset,frame) in &burst.offsets { draw(offset,frame); } }
+                }
+            }
         }
         daylight.draw(|| {
+            if !field_effects.is_empty() { draw_sprites(&Camera::default(),view,field_effects); }
             draw_sprites(&Camera::default(),view,sprites);
             if !airborne.is_empty() { draw_sprites(&Camera::default(),view,airborne); }
+            if !impacts.is_empty() { draw_sprites(&Camera::default(),view,impacts); }
         });
         self.draw_projectiles(&field,daylight);
         self.draw_action_cue(&field);

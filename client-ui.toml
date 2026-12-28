@@ -1,6 +1,6 @@
 warm = true
 hide_names = true
-show_stats = false
+show_stats = true
 muted = false
 music_volume = 10
 effect_volume = 10
