@@ -7,9 +7,10 @@ use crate::ui::{WindowFrame, CONTENT_TOP, PADDING};
 use crate::{input::FrameInput, network::{Connection, integer, number}, ui::{Ui, clicked}};
 
 pub(super) struct PetSkill {
+    pub id: i32,
     pub slot: usize,
     pub name: String,
-    description: String,
+    pub description: String,
     pub cost: i32,
     pub flags: u32,
 }
@@ -152,6 +153,11 @@ impl Pets {
         Some((pet.label(),pet.values[1] as u32))
     }
 
+    pub(super) fn battle_pet(&self, index: usize) -> Option<(&str,&[i32;26],&'static str)> {
+        let pet = self.slots.get(index)?.as_ref()?;
+        Some((pet.label(),&pet.values,STATES[(pet.values[24] & 3) as usize]))
+    }
+
     pub(super) fn battle_skills(&self) -> &[PetSkill] {
         self.slots.iter().flatten().find(|p| p.values[24] & 15 == 2)
             .map_or(&[], |p| p.skills.as_slice())
@@ -196,7 +202,8 @@ impl Pets {
             while let Some(field) = fields.next() {
                 let index = field.parse::<usize>().ok()?;
                 if index >= 10 { return None; }
-                can_walk |= fields.next()? == "25600";
+                let id = fields.next()?.parse().ok()?;
+                can_walk |= id == 25600;
                 let mut name = String::new();
                 super::bag::append_field(&mut name,fields.next()?);
                 let mut description = String::new();
@@ -204,7 +211,7 @@ impl Pets {
                 let cost = fields.next()?.parse().ok()?;
                 let flags = fields.nth(1)?.parse::<i32>().ok()? as u32;
                 fields.next()?;
-                skills.push(PetSkill { slot: index, name, description, cost, flags });
+                skills.push(PetSkill { id, slot: index, name, description, cost, flags });
             }
             let pet = slot.as_mut()?;
             if pet.skills_synced && self.skill_move.is_none() && let Some(ops) = ops {

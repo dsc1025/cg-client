@@ -25,6 +25,7 @@ struct Item {
     kind: i32,
     flags: u32,
     field_usable: bool,
+    battle_flags: Option<u32>,
     two_handed: bool,
     name: String,
     detail: String,
@@ -213,6 +214,21 @@ impl BagLayout {
 }
 
 impl Bag {
+    pub(super) fn has_battle_item(&self) -> bool {
+        self.slots.iter().skip(FIRST).flatten().any(|item|
+            item.is_identified() && item.equipment().is_none() && item.battle_flags.is_some())
+    }
+
+    pub(super) fn battle_item(&self, index: usize) -> Option<(&str,i32,Option<Key>,Option<u32>)> {
+        let item = self.slots[FIRST..END].get(index)?.as_ref()?;
+        let flags = if item.is_identified() && item.equipment().is_none() { item.battle_flags } else { None };
+        Some((&item.name,item.count,item.icon,flags))
+    }
+
+    pub(super) fn battle_tooltip(&self, ui: &Ui, index: usize) {
+        if let Some(item) = self.slots[FIRST..END].get(index).and_then(Option::as_ref) { item.tooltip(ui); }
+    }
+
     pub(super) fn panel_layout(&self, gear: bool) -> PanelLayout {
         let width = if gear { GEAR_WIDTH } else { BAG_WIDTH };
         if self.open && self.gear.open {
@@ -333,6 +349,8 @@ impl Bag {
                             kind: f[11].parse().ok()?,
                             flags: f[9].parse().ok()?,
                             field_usable: f[6].parse::<i32>().ok()? & 1 != 0,
+                            battle_flags: f[5].parse::<i32>().ok().filter(|v| *v != 0)
+                                .and_then(|_| f[7].parse::<i32>().ok()).map(|v| v as u32),
                             two_handed: f[5].parse::<i32>().ok()? & 8 != 0,
                             name, detail,
                             level: f[8].parse().ok()?,
@@ -684,8 +702,12 @@ impl Bag {
             ItemAction::Equip(to) => self.move_item(connection,slot,to),
             ItemAction::Drop => self.drop_item(connection,tile,slot),
             ItemAction::Use => {
-                if tile.is_none() { self.notice = "请停下后再使用".into(); }
-                else {
+                let Some(pos) = tile else { self.notice = "请停下后再使用".into(); return };
+                if self.slots[slot].as_ref().is_some_and(|item| item.kind == 28) {
+                    self.reset_selection();
+                    if let Err(e) = connection.send(format!("Ak {} {} {} 0",
+                        number(pos.x),number(pos.y),number(slot as i32))) { self.notice = e; }
+                } else {
                     match connection.send("as".into()) {
                         Ok(()) => {
                             self.targeting = Some(get_time());

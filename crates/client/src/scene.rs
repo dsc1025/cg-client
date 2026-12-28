@@ -161,10 +161,11 @@ impl SceneManager {
         let previous = self.current.screen();
         let idle = FrameInput::default();
         let input = if self.transition.active() { &idle } else { input };
+        let scene_delta = if previous == Screen::Battle && self.transition.active() { 0.0 } else { delta };
         if matches!(&self.current, Scene::Login(form) if !form.saving()) {
             self.quit_after_save = false;
         }
-        if let Some(next) = self.current.update(delta, input, &mut self.resources, &mut self.effects, &mut self.audio, &mut self.servers, show_stats) {
+        if let Some(next) = self.current.update(scene_delta, input, &mut self.resources, &mut self.effects, &mut self.audio, &mut self.servers, show_stats) {
             self.current.exit();
             self.effects.pending.clear();
             if matches!(&self.current, Scene::Audio(_)) {

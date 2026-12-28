@@ -69,19 +69,21 @@ fn arrow(p: Rect, y: f32, right: bool) -> Rect {
 }
 
 impl Skills {
-    pub fn battle_choices(&self, mask: u32) -> Vec<(String,String,u32)> {
-        let mut choices = Vec::new();
-        for &slot in &self.order {
-            if slot >= 32 || mask & (1 << slot) == 0 { continue; }
+    pub(super) fn has_battle_skill(&self, mask: u32) -> bool {
+        self.order.iter().any(|&slot| slot < 32 && mask & (1 << slot) != 0
+            && self.list[&slot].techs.iter().any(|tech| tech.enabled))
+    }
+
+    pub(super) fn battle_skills(&self) -> impl Iterator<Item=(i32,&str,i32,bool)> {
+        self.order.iter().map(|&slot| {
             let skill = &self.list[&slot];
-            for (grade,tech) in skill.techs.iter().enumerate() {
-                if tech.enabled {
-                    choices.push((format!("{}  MP {}",tech.name,tech.cost),
-                        format!("S|{slot:X}|{grade:X}"),tech.flags));
-                }
-            }
-        }
-        choices
+            (slot,skill.name.as_str(),skill.level,skill.techs.iter().any(|t| t.enabled))
+        })
+    }
+
+    pub(super) fn battle_grades(&self, slot: i32) -> impl Iterator<Item=(&str,&str,u32,i32,bool,u32)> {
+        self.list.get(&slot).into_iter().flat_map(|skill| skill.techs.iter())
+            .map(|t| (t.name.as_str(),t.description.as_str(),t.level,t.cost,t.enabled,t.flags))
     }
 
     fn select(&mut self, slot: Option<i32>) {

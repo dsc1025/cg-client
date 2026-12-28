@@ -254,6 +254,13 @@ impl Audio {
         }
     }
 
+    pub fn prepare_effect(&mut self, id: u16, path: &Path) {
+        if self.gain(Channel::Effect) > 0.0 && !self.cache.contains_key(&id)
+            && !self.loading_effects.iter().any(|entry| entry.0 == id) {
+            self.loading_effects.push((id, self.loader.request(path), 0));
+        }
+    }
+
     pub fn effect(&mut self, id: u16, path: &Path) {
         let volume = self.gain(Channel::Effect);
         if volume == 0.0 { return; }

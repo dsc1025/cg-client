@@ -391,7 +391,8 @@ impl Login {
                 if self.desktop.pets.receive(op,rest,updates,self.battle.active).is_none() { log::warn!("Invalid pet packet {op}"); }
                 else if op == "IsSy" { self.desktop.bag.sync_pets(&self.desktop.pets); }
             }
-            "LYIm" | "Gn" if self.world.is_some() => {
+            "MTg" => { let _ = self.battle.receive(op,rest,resources); }
+            "dAgg" | "LYIm" | "Gn" if self.world.is_some() => {
                 let was_active = self.battle.active;
                 if self.battle.receive(op,rest,resources).is_none() { log::warn!("Invalid battle packet {op}"); }
                 if self.battle.active && !was_active {
@@ -444,7 +445,7 @@ impl Login {
                 if self.world.is_none() { resources.select_world_palette(0); }
                 let image = self.roles[self.selected].image;
                 self.desktop.close_all();
-                self.battle = Battle::default();
+                self.battle.reset();
                 self.messages.change_map();
                 self.desktop.bag.clear_pending_notices();
                 if let Some(world) = &mut self.world { world.minimap.save(); }
@@ -462,9 +463,9 @@ impl Login {
                 self.message.clear();
             }
             _ => if let Some(world) = &mut self.world {
-                if op == "QBt" { self.battle.returned(); }
                 let daylight = self.daylight.as_deref_mut().ok_or("缺少游戏时间")?;
                 world.packet(op, rest, resources, connection, daylight)?;
+                if op == "QBt" { self.battle.returned(); }
             },
         }
         Ok(())
@@ -556,6 +557,7 @@ impl Login {
         }
         let revision = self.map_revision;
         let choosing = self.state == State::Choose;
+        let was_battling = self.battle.active;
         let mut step = crate::timing::UpdateTimer::new("network");
         for _ in 0..128 {
             match self.connection.as_ref().ok_or("连接已关闭")?.incoming.try_recv() {
@@ -597,7 +599,9 @@ impl Login {
             }
             if self.battle.active {
                 step.next("battle");
-                self.battle.update(input,connection,&self.desktop.skills,&self.desktop.pets,resources,dt,effects,&mut self.messages.ops)?;
+                let dt = if was_battling { dt } else { 0.0 };
+                self.battle.update(input,connection,&self.desktop.skills,&self.desktop.pets,&self.desktop.bag,resources,dt,effects,&mut self.messages.ops)?;
+                self.battle.prepare_sounds(resources,audio);
                 if !self.battle.active { audio.select_scene(world.bgm); }
                 return Ok(());
             }
@@ -767,7 +771,7 @@ impl Login {
     pub fn draw(&self, ui: &Ui, resources: &Resources, audio: &Audio) {
         if let (Some(world), Some(daylight)) = (&self.world, &self.daylight) {
             if self.battle.active && self.state == State::Playing {
-                self.battle.draw(ui,&self.desktop.skills,&self.desktop.pets,daylight);
+                self.battle.draw(ui,&self.desktop.skills,&self.desktop.pets,&self.desktop.bag,daylight);
                 return;
             }
             let themed = self.desktop.themed(ui);

@@ -1,8 +1,9 @@
-warm = false
-hide_names = false
+warm = true
+hide_names = true
 show_stats = true
 muted = false
-music_volume = 5
+music_volume = 10
+effect_volume = 10
 positions = [[222.0, 144.0], [310.0, 195.0], [865.0, 226.0], [234.0, 137.0], [286.0, 148.0], [-1.0, -1.0]]
 
 [skin]

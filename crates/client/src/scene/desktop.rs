@@ -10,6 +10,7 @@ enum Panel { Status, Skills, Bag, Pets, Gear, Album }
 const PANELS: [Panel;6] = [Panel::Status,Panel::Skills,Panel::Bag,Panel::Pets,Panel::Gear,Panel::Album];
 const MENU: [(Panel,&str);5] = [(Panel::Status,"状态"),(Panel::Skills,"技能"),(Panel::Gear,"装备"),
     (Panel::Bag,"物品"),(Panel::Pets,"宠物")];
+const VOLUME_ROWS: [(usize,Channel,&str);2] = [(4,Channel::Music,"音乐音量"),(5,Channel::Effect,"音效音量")];
 const KEYS: [KeyCode;5] = [KeyCode::C,KeyCode::K,KeyCode::B,KeyCode::P,KeyCode::V];
 
 #[derive(Default,Deserialize,Serialize)]
@@ -20,6 +21,7 @@ struct Preferences {
     show_stats: Option<bool>,
     muted: Option<bool>,
     music_volume: Option<u8>,
+    effect_volume: Option<u8>,
     skin: Skin,
     positions: Vec<[f32;2]>,
 }
@@ -36,6 +38,7 @@ pub(crate) fn apply_preferences(config: &mut crate::config::Config) {
     if let Some(value) = prefs.show_stats { config.show_stats = value; }
     if let Some(value) = prefs.muted { config.audio.muted = value; }
     if let Some(value) = prefs.music_volume { config.audio.music_volume = value.min(100); }
+    if let Some(value) = prefs.effect_volume { config.audio.effect_volume = value.min(100); }
 }
 
 #[derive(Default)]
@@ -142,7 +145,7 @@ impl Desktop {
     pub fn show_names(&self) -> bool { !self.prefs.hide_names }
 
     fn settings_rect(&self) -> Rect {
-        let bottom = Self::option(Rect::new(0.0,0.0,406.0,0.0),6);
+        let bottom = Self::option(Rect::new(0.0,0.0,406.0,0.0),7);
         let height = bottom.y + bottom.h + PADDING + if self.note.is_empty() { 0.0 } else { 26.0 };
         self.frame.place(Rect::new((screen_width()-406.0)*0.5,(screen_height()-height)*0.5,406.0,height))
     }
@@ -151,8 +154,7 @@ impl Desktop {
         Rect::new(p.x+PADDING,p.y+CONTENT_TOP+42.0*i as f32,p.w-2.0*PADDING,34.0)
     }
 
-    fn volume_button(p: Rect, plus: bool) -> Rect {
-        let row = Self::option(p,4);
+    fn volume_button(row: Rect, plus: bool) -> Rect {
         Rect::new(row.x+row.w-if plus { 42.0 } else { 94.0 },row.y,42.0,row.h)
     }
 
@@ -184,14 +186,24 @@ impl Desktop {
         } else if clicked(input,Self::option(p,3)) {
             audio.toggle_mute();
             self.prefs.muted = Some(audio.config.muted);
-        } else if clicked(input,Self::volume_button(p,false)) || clicked(input,Self::volume_button(p,true)) {
-            audio.adjust(Channel::Music,if clicked(input,Self::volume_button(p,true)) { 5 } else { -5 });
-            self.prefs.music_volume = Some(audio.volume(Channel::Music));
         } else {
-            if clicked(input,Self::option(p,5)) {
+            for (index,channel,_) in VOLUME_ROWS {
+                let row = Self::option(p,index);
+                let plus = clicked(input,Self::volume_button(row,true));
+                if !plus && !clicked(input,Self::volume_button(row,false)) { continue; }
+                audio.adjust(channel,if plus { 5 } else { -5 });
+                let value = Some(audio.volume(channel));
+                match channel {
+                    Channel::Music => self.prefs.music_volume = value,
+                    Channel::Effect => self.prefs.effect_volume = value,
+                }
+                self.save();
+                return;
+            }
+            if clicked(input,Self::option(p,6)) {
                 self.close_all();
                 self.logout = true;
-            } else if clicked(input,Self::option(p,6)) {
+            } else if clicked(input,Self::option(p,7)) {
                 self.close_all();
                 self.quit = true;
             }
@@ -347,12 +359,14 @@ impl Desktop {
             ui.checkbox(Self::option(p,1),"显示角色名称",self.show_names());
             ui.checkbox(Self::option(p,2),"显示性能信息",self.prefs.show_stats.unwrap_or_default());
             ui.checkbox(Self::option(p,3),"游戏静音",audio.config.muted);
-            let row = Self::option(p,4);
-            ui.label(&format!("音乐音量   {}%",audio.volume(Channel::Music)),row.x+10.0,row.y+23.0,18,WHITE);
-            ui.button(Self::volume_button(p,false),"-",false);
-            ui.button(Self::volume_button(p,true),"+",false);
-            ui.button(Self::option(p,5),"登出游戏",false);
-            ui.button(Self::option(p,6),"退出游戏",false);
+            for (index,channel,label) in VOLUME_ROWS {
+                let row = Self::option(p,index);
+                ui.label(&format!("{label}   {}%",audio.volume(channel)),row.x+10.0,row.y+23.0,18,WHITE);
+                ui.button(Self::volume_button(row,false),"-",false);
+                ui.button(Self::volume_button(row,true),"+",false);
+            }
+            ui.button(Self::option(p,6),"登出游戏",false);
+            ui.button(Self::option(p,7),"退出游戏",false);
             if !self.note.is_empty() {
                 ui.label(&self.note,p.x+PADDING,p.y+p.h-PADDING,17,GOLD);
             }

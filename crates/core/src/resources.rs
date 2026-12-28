@@ -126,13 +126,28 @@ impl Resources {
         resources.palette_serials = animation::palette_serials(root).into();
         resources.animations = animation::archives(&resources);
         resources.maps = map::catalog(&resources, &maps);
-        for id in (101..=118).chain(133..=140).chain(251..=260) {
+        let monsters = [
+            "00a","00b","01","02a","02b","03b","10","20","24","30","31","41","43",
+            "50a","50b","51","52","60","61","","63","90","91","92","93","03a",
+        ];
+        for id in (101..=118).chain(131..=143).chain(151..=169).chain(171..=176)
+            .chain(180..=187).chain(190..=192).chain(198..=202).chain(204..=218).chain(251..=264).chain(266..=291).chain([51,57]) {
             let suffix = if id % 2 == 1 { 'a' } else { 'b' };
             let file = match id {
+                51 | 57 => format!("cgsys{:02}", id-51),
                 101..=112 => format!("cgply{:02}{suffix}", (id - 101) / 2),
                 113..=116 => format!("cgply06{suffix}{}", 1 + (id - 113) / 2),
                 117..=118 => format!("cgply07{suffix}"),
-                133..=140 => format!("cgply{:02}{suffix}", 11 + (id - 133) / 2),
+                131..=140 => format!("cgply{:02}{suffix}", 10 + (id - 131) / 2),
+                141..=143 => format!("cgply{}", id - 126),
+                151..=176 => format!("cgmon{}", monsters[(id-151) as usize]),
+                180..=183 => format!("cgmon_bs{}", id-179),
+                184..=187 => format!("cgmon_bh{}", id-183),
+                190..=192 => format!("cgmon_m{:02}", id-190),
+                198..=200 => format!("cgmon_sample{:02}", id-197),
+                201..=218 => format!("cgbtl{:02}", id-201),
+                288..=290 => format!("cgefc37{}", ['a','b','c'][(id-288) as usize]),
+                291 => "cgefc38".into(),
                 _ => format!("cgefc{:02}", id - 251),
             };
             let path = root.join("bin/se").join(format!("{file}.wav"));
