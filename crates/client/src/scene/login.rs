@@ -203,6 +203,7 @@ impl Login {
         let (op, rest) = line.split_once(' ').unwrap_or((line, ""));
         let notify = self.state == State::Playing && !self.battle.active && self.world.as_ref().is_some_and(Online::ready);
         let (code, text) = rest.split_once(' ').unwrap_or((rest, ""));
+        if op != "LYIm" || !rest.starts_with("P|") { self.battle.pet_details_slot = None; }
         match op {
             "LOh" => self.pong = get_time(),
             "HMNy" if self.saving() => {
@@ -390,11 +391,14 @@ impl Login {
                 let updates = (notify || self.battle.active).then_some(&mut self.messages.ops);
                 if self.desktop.pets.receive(op,rest,updates,self.battle.active).is_none() { log::warn!("Invalid pet packet {op}"); }
                 else if op == "IsSy" { self.desktop.bag.sync_pets(&self.desktop.pets); }
+                else if op == "AU" && text.starts_with("1|") {
+                    self.battle.pet_details_slot = integer(code).and_then(|n| usize::try_from(n).ok()).filter(|&i| i < 5);
+                }
             }
-            "MTg" => { let _ = self.battle.receive(op,rest,resources); }
+            "MTg" => { let _ = self.battle.receive(op,rest,resources,&mut self.desktop.pets); }
             "dAgg" | "LYIm" | "Gn" if self.world.is_some() => {
                 let was_active = self.battle.active;
-                if self.battle.receive(op,rest,resources).is_none() { log::warn!("Invalid battle packet {op}"); }
+                if self.battle.receive(op,rest,resources,&mut self.desktop.pets).is_none() { log::warn!("Invalid battle packet {op}"); }
                 if self.battle.active && !was_active {
                     audio.select_scene(BATTLE_BGM);
                     self.desktop.close_all();

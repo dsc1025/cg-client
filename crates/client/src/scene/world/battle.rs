@@ -74,6 +74,8 @@ pub struct Battle {
     masks: [u32;2],
     _extra: u32,
     mount: Option<u32>,
+    pub(in crate::scene) pet_details_slot: Option<usize>,
+    active_pet_slot: Option<usize>,
     ready: u32,
     turn: Option<u32>,
     submitted: Option<Action>,
@@ -109,7 +111,7 @@ impl Battle {
         *self = Self { fever:self.fever, ..Self::default() };
     }
 
-    fn scene(&mut self, magic: u32, fields: &[&str], resources: &Resources) -> Option<()> {
+    fn scene(&mut self, magic: u32, fields: &[&str], resources: &Resources, pets: &mut Pets) -> Option<()> {
         let mut units = std::array::from_fn(|_| None);
         let width = [17,12].into_iter().find(|&n| {
             if fields.is_empty() || fields.len()%n != 0 || fields.len()/n > 20 { return false; }
@@ -137,11 +139,20 @@ impl Battle {
                 actor: online::actor(resources,image),
             });
         }
+        if self.flags & 0x10040 == 0 && let Some(owner) = &units[self.me] && owner.status & 4 != 0 {
+            if owner.status & 0x400 != 0 {
+                pets.battle_pet_changed(None);
+                self.active_pet_slot = None;
+            } else if let Some(slot) = self.active_pet_slot
+                && let Some(pet) = &units[self.pet_position()] && pet.status & 8 != 0 {
+                pets.sync_battle_vitals(slot,pet.hp,pet.max_hp,pet.mp,pet.max_mp);
+            }
+        }
         self.queue.push_back(Step::Scene(Box::new(units),self.me,self.flags,magic));
         Some(())
     }
 
-    pub fn receive(&mut self, op: &str, text: &str, resources: &Resources) -> Option<()> {
+    pub fn receive(&mut self, op: &str, text: &str, resources: &Resources, pets: &mut Pets) -> Option<()> {
         if op == "MTg" {
             self.fever = integer(text.split_whitespace().next()?)?.max(0) as u32;
             return Some(());
@@ -204,6 +215,7 @@ impl Battle {
         match *f.first()? {
             "P" if !self.finished && self.phase != Phase::Settling => {
                 self.phase = Phase::Closed;
+                let details = self.pet_details_slot.take();
                 let pos = hex(f.get(1)?)? as usize;
                 if pos >= 20 { return Some(()); }
                 let flags = hex(f.get(2)?)?;
@@ -216,6 +228,8 @@ impl Battle {
                 self.active = true;
                 self.me = pos;
                 self.flags = flags;
+                self.active_pet_slot = if flags & 0x60 == 0x20 { mount.map(|i| i as usize).or(details) } else { None };
+                if self.active_pet_slot.is_some() { pets.battle_pet_changed(self.active_pet_slot); }
                 self.masks = [player,pet];
                 self._extra = extra;
                 self.mount = mount;
@@ -228,7 +242,7 @@ impl Battle {
                 if f.len() == 2 && magic == 0x20 {
                     self.phase = Phase::Settling;
                 } else {
-                    self.scene(magic,f.get(2..)?,resources)?;
+                    self.scene(magic,f.get(2..)?,resources,pets)?;
                     if self.phase == Phase::AwaitScene { self.phase = Phase::AwaitReady; }
                 }
             }
@@ -252,6 +266,13 @@ impl Battle {
             }
             "M" if self.active => {
                 let records = protocol::records(&f[1..]);
+                for record in &records {
+                    if let Event::Pet(owner,pet) = &record.event
+                        && self.flags & 0x40 == 0 && owner/10 == self.me/10 && owner%5 == self.me%5 {
+                        self.active_pet_slot = pet.as_ref().map(|(slot,_)| *slot);
+                        pets.battle_pet_changed(self.active_pet_slot);
+                    }
+                }
                 if records.iter().any(|r| matches!(r.event,Event::End)) {
                     self.phase = Phase::Settling;
                 } else if self.phase != Phase::Settling { self.phase = Phase::Closed; }

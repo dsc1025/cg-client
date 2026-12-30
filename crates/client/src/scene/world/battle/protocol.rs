@@ -34,7 +34,7 @@ pub(super) enum Event {
     Swap(usize),
     Clear(Vec<usize>),
     Support(Vec<usize>),
-    Pet(usize,Option<Snapshot>),
+    Pet(usize,Option<(usize,Snapshot)>),
     Equipment(usize,u32),
     Item(u32,usize,Vec<ResultEntry>,bool),
     Mp(usize,u32),
@@ -235,7 +235,9 @@ fn event(f: &[&str]) -> Option<Event> {
         "POS" => Event::Swap(position(num(1)?)?),
         "CLR" => Event::Clear(list()),
         "SUP" => Event::Support(list()),
-        "MON" => Event::Pet(pos(1,'m')?,if num(2)? == 1 { Some(snapshot(f.get(4..)?,false)?) } else { None }),
+        "MON" => Event::Pet(pos(1,'m')?,if num(2)? == 1 {
+            Some((tag(3,'p')? as usize,snapshot(f.get(4..)?,false)?))
+        } else { None }),
         "EQU" => Event::Equipment(position(num(1)?)?,num(2)?),
         "ITM" => {
             let kind = tag(1,'e')?;

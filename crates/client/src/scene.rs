@@ -76,6 +76,17 @@ pub struct SceneManager {
 }
 
 impl SceneManager {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(crate) fn screen_name(&self) -> &'static str {
+        match self.current.screen() {
+            Screen::Scene(name) => name,
+            Screen::Roles => "Roles",
+            Screen::Map(_) => "Map",
+            Screen::Offline(_) => "Offline",
+            Screen::Battle => "Battle",
+        }
+    }
+
     pub(crate) fn font_stats(&self) -> [Option<crate::ui::font::FontAtlasStats>; 2] {
         self.ui.font_stats()
     }

@@ -101,7 +101,7 @@ impl Battle {
         if let Some(record) = &self.playing {
             let phase = (self.elapsed/self.motion.duration()).clamp(0.0,1.0);
             let event = &record.event;
-            if let Some(target) = record.event.destination(i) {
+            if let Some(target) = record.event.approach_target(i) {
                 pos += field.approach(i,target)*self.motion.travel(i,self.elapsed);
             } else if let Event::Escape(actor,code) = &record.event && *code != 0 {
                 let sign = if i/10 == field.side { 1.0 } else { -1.0 };

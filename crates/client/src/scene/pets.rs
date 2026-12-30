@@ -158,6 +158,23 @@ impl Pets {
         Some((pet.label(),&pet.values,STATES[(pet.values[24] & 3) as usize]))
     }
 
+    pub(super) fn battle_pet_changed(&mut self, active: Option<usize>) {
+        if let Some(index) = active && !self.slots.get(index).and_then(Option::as_ref)
+            .is_some_and(|pet| matches!(pet.values[24] & 3,1|2)) { return; }
+        for (i,slot) in self.slots.iter_mut().enumerate() {
+            let Some(pet) = slot else { continue };
+            let state = &mut pet.values[24];
+            if active == Some(i) { *state = (*state & 16) | 2; }
+            else if *state & 3 == 2 { *state = (*state & 16) | 1; }
+        }
+    }
+
+    pub(super) fn sync_battle_vitals(&mut self, slot: usize, hp: u32, max_hp: u32, mp: u32, max_mp: u32) {
+        if let Some(Some(pet)) = self.slots.get_mut(slot) && pet.values[24] & 15 == 2 {
+            pet.values[3..=6].copy_from_slice(&[hp,max_hp,mp,max_mp].map(|v| v.min(i32::MAX as u32) as i32));
+        }
+    }
+
     pub(super) fn battle_skills(&self) -> &[PetSkill] {
         self.slots.iter().flatten().find(|p| p.values[24] & 15 == 2)
             .map_or(&[], |p| p.skills.as_slice())
@@ -168,6 +185,7 @@ impl Pets {
         let (id,body) = text.split_once(' ')?;
         let id = integer(id)?;
         if id == -1 && op == "IsSy" && body == "0" {
+            if battle { return Some(()); }
             self.drag = None;
             self.swap = None;
             self.skill_move = None;

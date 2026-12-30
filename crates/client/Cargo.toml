@@ -3,6 +3,13 @@ name = "cg-client"
 version.workspace = true
 edition.workspace = true
 
+[features]
+automation = ["dep:cg-pipe", "dep:tokio"]
+
+[target.'cfg(windows)'.dependencies]
+cg-pipe = { path = "../../MCP/protocol", optional = true }
+tokio = { version = "1", features = ["rt", "net", "time", "io-util", "sync", "macros"], optional = true }
+
 [dependencies]
 cg-core = { path = "../core" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

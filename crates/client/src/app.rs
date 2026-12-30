@@ -41,6 +41,8 @@ pub async fn run(mut config: Config) {
     let mut scenes = SceneManager::new(resources, &config.resource_dir, config.audio,
         config.servers, crate::ui::Ui::new(config.font_file.as_deref()));
     log::debug!("Game loop started");
+    #[cfg(all(windows, feature = "automation"))]
+    let mut automation = crate::automation::start();
 
     while client.state() == State::Running {
         crate::timing::UpdateTrace::begin();
@@ -62,6 +64,10 @@ pub async fn run(mut config: Config) {
         client.update(Duration::from_secs_f32(delta));
         step.next("scene");
         scenes.update(delta, &input, &mut renderer.show_stats);
+        #[cfg(all(windows, feature = "automation"))]
+        if let Some(bridge) = &mut automation {
+            bridge.publish(scenes.screen_name());
+        }
         if scenes.saved_for_quit() {
             client.stop();
             break;

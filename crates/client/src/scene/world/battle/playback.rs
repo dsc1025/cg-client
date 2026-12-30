@@ -63,6 +63,32 @@ impl Event {
             && current.target == other.target && (if next { current } else { other }).flags & 0x20 == 0
     }
 
+    pub(super) fn counter_exchange(&self) -> Option<(usize,usize,bool,bool)> {
+        let Self::Skill { results,index,.. } = self else { return None };
+        if !self.multi_strike() || self.ranged() { return None; }
+        let follows = |n: usize| {
+            let Some(pair) = results.get(n..n+2) else { return false };
+            let (a,b) = (&pair[0],&pair[1]);
+            a.physical && b.physical && a.flags & 0x20 == 0 && b.flags & 0x10 != 0
+                && a.actor == Some(b.target) && b.actor == Some(a.target)
+                && a.target < 20 && b.target < 20 && a.target != b.target
+                && a.cover.is_none() && b.cover.is_none()
+        };
+        let mut first = *index;
+        while first > 0 && follows(first-1) { first -= 1; }
+        let more = follows(*index);
+        if first == *index && !more { return None; }
+        let opener = &results[first];
+        Some((opener.actor?,opener.target,first != *index,more))
+    }
+
+    pub(super) fn approach_target(&self, i: usize) -> Option<usize> {
+        if let Some((attacker,defender,..)) = self.counter_exchange() {
+            return (attacker == i).then_some(defender);
+        }
+        self.destination(i)
+    }
+
     fn next_strike(&mut self, units: &[Option<Unit>;20]) -> bool {
         if let Self::Combination { results,index } = self {
             if *index+1 >= results.len() { return false; }
@@ -294,7 +320,7 @@ impl Battle {
         let field = super::Field::new(self.display_me);
         let mut changes = Vec::new();
         match event {
-            Event::Pet(owner,Some(pet)) if *owner < 20 && previous.is_none() => {
+            Event::Pet(owner,Some((_,pet))) if *owner < 20 && previous.is_none() => {
                 self.units[companion(*owner)] = Some(pet.clone().unit(resources));
             }
             Event::Skill { caster,cost,visual,index:0,.. } if previous.is_none() => {
@@ -349,6 +375,7 @@ impl Battle {
                 Event::Item(0,_,_,mp) => if *mp { Change::RestoreMp } else { Change::Heal },
                 _ if flags & 0x30048000 != 0 => Change::Block,
                 _ if flags & 0x24000 != 0 => Change::Heal,
+                _ if hit.physical && flags & 0x10 != 0 => Change::Damage,
                 Event::Skill { id,visual,.. } if (id/100 == 68 || visual.effect == Some(11))
                     && flags & 0x80000 == 0 => continue,
                 Event::Skill { id,visual,.. } if matches!(id/100,12|61..=63|68|83|223)

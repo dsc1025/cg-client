@@ -1,5 +1,7 @@
 mod app;
 mod audio;
+#[cfg(all(windows, feature = "automation"))]
+mod automation;
 mod config;
 mod input;
 mod logging;

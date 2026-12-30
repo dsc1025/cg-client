@@ -590,7 +590,7 @@ impl Timing {
                 if matches!(id/100,19..=30|267) && hit.amount.is_some()) { continue; }
             if hit.flags & 0x100 != 0 && self.shots.is_empty() { self.deferred.push(210); }
             if hit.flags & 0x108 != 0 { continue; }
-            if hit.amount.is_some_and(|n| n > 0) && shield.is_none() && matches!(event,Event::Skill { id,.. }
+            if hit.flags & 0x10 == 0 && hit.amount.is_some_and(|n| n > 0) && shield.is_none() && matches!(event,Event::Skill { id,.. }
                 if matches!(id/100,0|1|3|5|6|75..=81|84|85|87)) {
                 self.deferred.push(143);
             }
@@ -605,6 +605,7 @@ impl Timing {
                 else if hit.flags & 4 != 0 { 110000 }
                 else if hit.flags & 0x800 != 0 { 110099 }
                 else if hit.flags & 0x400 != 0 { 110098 }
+                else if hit.physical && hit.flags & 0x10 != 0 { macroquad::rand::gen_range(110001u32,110004) }
                 else if let Event::Skill { id,.. } = event {
                     let level = skill_level(*id);
                     let high = level >= 12;
@@ -824,6 +825,7 @@ impl Battle {
             self.motion = timing;
             return;
         }
+        let exchange = event.counter_exchange();
         let mut recovery = 0.0_f32;
         let mut fall_duration = 0.0_f32;
         for hit in event.results() {
@@ -835,7 +837,7 @@ impl Battle {
             let duration = if hit.flags & 0x40 != 0 {
                 let bounds = vec2(screen_width().max(1.0),screen_height().max(1.0))/field.scale;
                 let origin = if hit.cover == Some(i) { field.cover_point(hit.target,hit.actor) }
-                    else { field.point(i)+event.destination(i).map_or(Vec2::ZERO,|to| field.approach(i,to)) };
+                    else { field.point(i)+event.approach_target(i).map_or(Vec2::ZERO,|to| field.approach(i,to)) };
                 let source = hit.actor.filter(|&a| a != i && a < 20).unwrap_or(hit.target);
                 let mut axis = (origin-field.point(source)).normalize_or_zero();
                 if axis == Vec2::ZERO {
@@ -859,7 +861,7 @@ impl Battle {
         }
         for (i,unit) in self.units.iter().enumerate() {
             let Some(actor) = unit.as_ref().and_then(|u| u.actor.as_ref()) else { continue };
-            let direction = match event.destination(i) {
+            let direction = match event.destination(i).or_else(|| event.approach_target(i)) {
                 Some(to) if to != i => field.facing(i,to),
                 _ if event.ranged() && event.acts(i) => event.results().iter()
                     .find(|h| h.actor == Some(i) && h.target < 20)
@@ -868,12 +870,14 @@ impl Battle {
                 _ => 4,
             };
             timing.facing[i] = direction;
-            if let Some(to) = event.destination(i) {
+            if let Some(to) = event.approach_target(i) {
                 let distance = field.approach(i,to).length()/field.scale;
                 let run = (distance/8.0).ceil()*TICK;
-                timing.at_target[i] = event.connected_strike(i,false);
+                timing.at_target[i] = exchange.is_some_and(|(_,_,counter,_)| counter) || event.connected_strike(i,false);
                 if !timing.at_target[i] { timing.runs[i] = run; }
-                if !event.connected_strike(i,true) { timing.returns[i] = run; }
+                if !exchange.is_some_and(|(_,_,_,more)| more || timing.falling[i]) && !event.connected_strike(i,true) {
+                    timing.returns[i] = run;
+                }
                 timing.travel = timing.travel.max(timing.runs[i]);
             }
             if event.acts(i) {
@@ -1041,6 +1045,18 @@ impl Battle {
                 }
             }
         }
+        if let Some((_,_,true,_)) = exchange
+            && let Some(hit) = event.results().first() && let Some(actor) = hit.actor {
+            let image = if hit.flags & 0x1000 != 0 { 0x1ae49 } else { 0x1adb9 };
+            if let Some(burst) = Burst::load(resources,image,vec![actor],0.0) {
+                timing.fall_end = timing.fall_end.max(burst.duration());
+                timing.bursts.push(burst);
+            }
+        }
+        if exchange.is_some_and(|(_,_,_,more)| more)
+            && event.results().first().is_some_and(|hit| hit.flags & 0x108 != 0) {
+            recovery = 0.26;
+        }
         timing.hit_effects(event,resources,self);
         timing.fall_end = timing.fall_end.max(timing.impact+fall_duration);
         let minimum = if matches!(event,Event::Skill { .. } | Event::Combination { .. }) { 0.0 } else { 0.6 };
@@ -1197,7 +1213,8 @@ impl Battle {
                     && e.results().iter().any(|h| h.victim() == i && (h.flags & 0x12000 != 0 || h.target == i)) => {
                     (8,Some(impact))
                 }
-                Some(e) if e.acts(i) || e.destination(i).is_some() => {
+                Some(e) if e.acts(i) || e.destination(i).is_some()
+                    || (time >= self.motion.end && self.motion.returns[i] > 0.0) => {
                     direction = self.motion.facing[i];
                     let start = self.motion.starts[i];
                     if time >= self.motion.end+self.motion.returns[i] {

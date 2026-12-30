@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/client", "crates/core"]
+members = ["crates/client", "crates/core", "MCP", "MCP/protocol"]
 default-members = ["crates/client"]
 resolver = "3"
 
