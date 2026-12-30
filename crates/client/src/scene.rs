@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::mouse_position;
 mod animation;
 mod album;
 mod assets;
@@ -76,6 +78,50 @@ pub struct SceneManager {
 }
 
 impl SceneManager {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(crate) fn automation_ready(&self) -> bool {
+        !self.transition.active() && matches!(&self.current, Scene::Login(login) if login.ready())
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(crate) fn gm_value(&self, character:&str, slot:Option<i32>, field:&str)
+        -> Result<Option<i32>,&'static str> {
+        let Scene::Login(login) = &self.current else { return Err("not online") };
+        login.gm_value(character,slot,field)
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(crate) fn combat(&mut self) -> Option<&mut Option<crate::automation::combat::Run>> {
+        let Scene::Login(login) = &mut self.current else { return None };
+        login.combat()
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(crate) fn walk(&mut self, group:i32, floor:u32, x:i32, y:i32) -> Result<cg_pipe::Value,&'static str> {
+        if self.transition.active() { return Err("scene transition"); }
+        let Scene::Login(login) = &mut self.current else { return Err("not online") };
+        login.walk(group,floor,x,y)
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(crate) fn stop_walk(&mut self) {
+        if let Scene::Login(login) = &mut self.current { login.stop_walk(); }
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(crate) fn gm(&self, character: &str, line: &str) -> Result<cg_pipe::Value, &'static str> {
+        if self.transition.active() { return Err("scene transition"); }
+        let Scene::Login(login) = &self.current else { return Err("not online") };
+        login.gm(character,line)
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(crate) fn snapshot(&self, topic: cg_pipe::Topic) -> Result<cg_pipe::Value, &'static str> {
+        if matches!(topic, cg_pipe::Topic::Diagnostics) { return Ok(crate::automation::diagnostics()); }
+        if let Scene::Login(login) = &self.current { return login.snapshot(topic); }
+        Err("not in online game")
+    }
+
     #[cfg(all(windows, feature = "automation"))]
     pub(crate) fn screen_name(&self) -> &'static str {
         match self.current.screen() {

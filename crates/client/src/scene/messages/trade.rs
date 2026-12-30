@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::mouse_position;
 use super::Dialog;
 use super::super::assets::{Key, Textures};
 use crate::ui::{Ui, CONTENT_TOP, PADDING};
@@ -75,6 +77,15 @@ impl Menu {
 }
 
 impl Trade {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn snapshot(&self) -> cg_pipe::Value {
+        let rows = self.rows.iter().enumerate().map(|(i,r)|cg_pipe::json!({
+            "index":i,"name":r.name,"count":r.count,"price":r.price,"limit":r.limit,"unit":r.unit
+        })).collect::<Vec<_>>();
+        cg_pipe::json!({"buying":self.buying,"gold":self.gold,"selected":self.selected,
+            "choosing_quantity":self.choosing_quantity,"rows":rows})
+    }
+
     pub(super) fn tooltip(&self, ui: &Ui, index: usize, price: &str) {
         if self.choosing_quantity { return; }
         let item = &self.rows[index];

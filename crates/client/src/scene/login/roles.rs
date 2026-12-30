@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::mouse_position;
 use macroquad::prelude::*;
 use cg_core::resources::Resources;
 use crate::{input::FrameInput, ui::{Ui, clicked}};

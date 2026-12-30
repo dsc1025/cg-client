@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::mouse_position;
 use std::collections::VecDeque;
 mod techshop;
 mod social;
@@ -327,6 +329,26 @@ pub struct Messages {
 }
 
 impl Messages {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn snapshot(&self) -> cg_pipe::Value {
+        let dialog = self.dialog.as_ref().map(|d| {
+            let cap = d.capacity();
+            let start = d.page * cap;
+            let choices = d.options.iter().skip(start).take(cap).enumerate().map(|(i,name)|
+                cg_pipe::json!({"index":start+i,"name":name,"center":crate::automation::center(d.choice(i))})
+            ).collect::<Vec<_>>();
+            let buttons = d.buttons.iter().enumerate().map(|(i,(code,name))|
+                cg_pipe::json!({"code":code,"name":name,"center":crate::automation::center(d.button(i))})
+            ).collect::<Vec<_>>();
+            cg_pipe::json!({"title":d.title,"body":d.body,"object":d.object,"page":d.page,
+                "choices":choices,"buttons":buttons,"trade":d.trade.as_ref().map(|t|t.snapshot())})
+        });
+        let gm = self.history.iter().rev().filter(|(s,_)| s.contains("GM command") ||
+            s.contains("Unknown GM")).take(4).map(|(s,_)|s).collect::<Vec<_>>();
+        cg_pipe::json!({"dialog":dialog,"chat_active":self.active,"channel":CHANNELS[self.channel].0,
+            "draft_empty":self.edit.text().is_empty(),"gm_messages":gm,"error":self.error})
+    }
+
 
     fn next_channel(&mut self) { self.channel = (self.channel+1)%CHANNELS.len(); }
 
@@ -430,6 +452,10 @@ impl Messages {
         let text = payload.strip_prefix("P|").or_else(|| payload.strip_prefix("S|"))
             .or_else(|| payload.strip_prefix("D|")).unwrap_or(payload)
             .replace("\\n", "\n").replace("\\c", ",").replace("\\z", "|").replace("\\y", "\\");
+        #[cfg(all(windows, feature = "automation"))]
+        if id == "-1" && text.starts_with("SkillSlot = ") {
+            crate::automation::event("gm_notice", &text);
+        }
         let tint = match color {
             1 => GREEN, 2 => SKYBLUE, 3 => PINK, 4 => GOLD, 5 => ORANGE,
             _ if id == "-1" => GOLD, _ => WHITE,

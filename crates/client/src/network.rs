@@ -209,6 +209,8 @@ impl Connection {
     }
 
     pub fn send(&self, line: String) -> Result<(), String> {
+        #[cfg(all(windows, feature = "automation"))]
+        if let Some((op,_)) = line.split_once(' ') { crate::automation::packet("send_request", op); }
         self.queue(line.into_bytes())
     }
 

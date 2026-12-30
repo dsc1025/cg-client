@@ -2,6 +2,8 @@
 mod server;
 #[cfg(windows)]
 mod clients;
+#[cfg(windows)]
+mod catalog;
 
 #[cfg(windows)]
 #[tokio::main(flavor = "current_thread")]

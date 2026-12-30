@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::mouse_position;
 use cg_core::{coords::Tile, resources::Resources};
 use macroquad::prelude::*;
 
@@ -214,6 +216,20 @@ impl BagLayout {
 }
 
 impl Bag {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn snapshot(&self) -> cg_pipe::Value {
+        let layout = self.open.then(||BagLayout::new(self));
+        let items = self.slots.iter().enumerate().filter_map(|(i,slot)| {
+            let item = slot.as_ref()?;
+            Some(cg_pipe::json!({"slot":i,"equipped":i<FIRST,"id":item.id,"name":item.name,
+                "level":item.level,"count":item.count,"field_usable":item.field_usable,
+                "battle_flags":item.battle_flags}))
+        }).collect::<Vec<_>>();
+        let cells = layout.map(|l| l.cells.map(crate::automation::center));
+        cg_pipe::json!({"open":self.open,"selected":self.selected,"items":items,
+            "first_bag_slot":FIRST,"cells":cells,"notice":self.notice})
+    }
+
     pub(super) fn has_battle_item(&self) -> bool {
         self.slots.iter().skip(FIRST).flatten().any(|item|
             item.is_identified() && item.equipment().is_none() && item.battle_flags.is_some())

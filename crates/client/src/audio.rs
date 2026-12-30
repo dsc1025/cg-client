@@ -262,6 +262,8 @@ impl Audio {
     }
 
     pub fn effect(&mut self, id: u16, path: &Path) {
+        #[cfg(all(windows, feature = "automation"))]
+        crate::automation::event("effect_request", &id.to_string());
         let volume = self.gain(Channel::Effect);
         if volume == 0.0 { return; }
         if let Some(sound) = self.cache.get(&id) {

@@ -218,6 +218,8 @@ pub struct Online {
     hovered: Option<i32>,
     selected: Option<i32>,
     pending_npc: Option<i32>,
+    #[cfg(all(windows, feature = "automation"))]
+    automated_goal: Option<Tile>,
     sent: Option<Tile>,
     next_step_at: f64,
     next_turn_pickup_at: f64,
@@ -261,6 +263,56 @@ fn packet(op: &str, fields: &[i32]) -> String {
 }
 
 impl Online {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn walk(&mut self, group:i32, floor:u32, x:i32, y:i32) -> Result<cg_pipe::Value,&'static str> {
+        if group != self.group || floor != self.level.map.id { return Err("map changed"); }
+        if self.stationary_tile().is_none() || self.pending_npc.is_some() { return Err("not stationary"); }
+        let goal = Tile { x, y };
+        if self.level.map.index(goal).is_none() { return Err("outside map"); }
+        let walker = self.level.walker.as_mut().ok_or("missing player")?;
+        if !walker.go(&self.level.map,goal) { return Err("unreachable"); }
+        self.automated_goal = Some(goal);
+        self.selected = None;
+        self.message.clear();
+        self.level.follow = true;
+        Ok(cg_pipe::json!({"path_accepted":true,"x":x,"y":y}))
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn stop_automation(&mut self) {
+        if let Some(goal) = self.automated_goal.take() {
+            if self.level.walker.as_ref().and_then(|w|w.destination()) == Some(goal) {
+                self.interrupt_walk();
+            }
+        }
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn snapshot(&self, entities: bool) -> cg_pipe::Value {
+        let view = self.level.aligned_view();
+        if entities {
+            let objects = self.entities.iter().map(|(id,e)| {
+                let p = self.level.camera.project(e.walker.position(), view);
+                let kind = match e.kind {
+                    Kind::Player => "player", Kind::Npc => "npc", Kind::Pet => "pet",
+                    Kind::Item => "item", Kind::Gold => "gold",
+                };
+                cg_pipe::json!({"id":id,"kind":kind,"name":e.name,"level":e.level,
+                    "x":e.walker.tile.x,"y":e.walker.tile.y,"screen":[p.x,p.y]})
+            }).collect::<Vec<_>>();
+            return cg_pipe::json!({"entities":objects,"hovered":self.hovered});
+        }
+        let player = self.level.walker.as_ref().map(|walker| {
+            let t = walker.tile;
+            let p = self.level.camera.project(t.center(), view);
+            cg_pipe::json!({"x":t.x,"y":t.y,"screen":[p.x,p.y]})
+        });
+        cg_pipe::json!({"group":self.group,"floor":self.level.map.id,"name":self.name,
+            "ready":self.ready(),"stationary":self.stationary_tile().is_some(),"player":player,
+            "zoom":self.level.camera.zoom(),"pending_npc":self.pending_npc,"hovered":self.hovered,
+            "width":self.level.map.width,"height":self.level.map.height,"message":self.message})
+    }
+
     pub(in crate::scene) fn inherit(&mut self, previous: &mut Self) {
         self.minimap.inherit(&previous.minimap);
         self.level.textures = previous.level.textures.take_for_map();
@@ -302,6 +354,8 @@ impl Online {
         let world = Self {
             bgm: if track > 0 { track } else { audio.config.world_bgm },
             level, cache, minimap, group, sequence, player, actor: actor(resources, image),
+            #[cfg(all(windows, feature = "automation"))]
+            automated_goal: None,
             follower: None, pet_placement: None,
             entities: BTreeMap::new(), hits: Vec::new(), labels: Default::default(),
             hovered: None, selected: None, pending_npc: None,
@@ -629,6 +683,11 @@ impl Online {
                   effects: &mut Effects, connection: &Connection, messages: &mut Messages,
                   panel_input: bool, pet_image: Option<u32>) -> Result<(), String> {
         let mut step = crate::timing::UpdateTimer::new("messages");
+        #[cfg(all(windows, feature = "automation"))]
+        if self.automated_goal.is_some() && (input.left.pressed || input.right.pressed ||
+            !input.keys_pressed.is_empty() || self.stationary_tile().is_some()) {
+            self.stop_automation();
+        }
         if !self.ready && get_time() > self.deadline { return Err("地图加载超时".into()); }
         if self.warp.is_some_and(|(_, deadline)| get_time() > deadline) {
             self.warp = None;

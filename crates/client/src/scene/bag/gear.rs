@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::mouse_position;
 use super::*;
 use crate::scene::{pets::Pets,world::{GearPreview,Online}};
 

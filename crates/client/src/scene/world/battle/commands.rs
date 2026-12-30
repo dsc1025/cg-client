@@ -1,4 +1,8 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::mouse_position;
 use super::*;
+#[cfg(all(windows, feature = "automation"))]
+mod automatic;
 
 #[derive(Default,Clone,Copy,PartialEq)]
 enum List { #[default] Main, Skills, Items, Pets }
@@ -93,6 +97,32 @@ fn entry(ui: &Ui, rect: Rect, name: &str) {
 }
 
 impl Battle {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn command_snapshot(&self, skills: &Skills, pets: &Pets) -> Option<cg_pipe::Value> {
+        use crate::automation::center;
+        let action = self.action().filter(|&a| !self.blocked(a))?;
+        if let Some((name,cmd,flags)) = &self.menu.pending {
+            let targets = (0..20).filter(|&i| self.units[i].is_some()
+                && self.target_allowed(i,action,cmd,*flags)).collect::<Vec<_>>();
+            return Some(cg_pipe::json!({"pending":name,"targets":targets,"back":center(command(7))}));
+        }
+        let w = Window::new(self.menu.list);
+        if w.kind == List::Main { return None; }
+        if w.kind == List::Items {
+            let cells = (0..20).map(|i|center(w.row(i))).collect::<Vec<_>>();
+            return Some(cg_pipe::json!({"cells":cells,"close":center(w.close())}));
+        }
+        let list = self.command_list(action,skills,pets);
+        let start = self.menu.page*w.rows();
+        let rows = list.iter().skip(start).take(w.rows()).enumerate().map(|(i,c)|
+            cg_pipe::json!({"name":c.name,"enabled":c.enabled,"slot":c.slot,"center":center(w.row(i))})
+        ).collect::<Vec<_>>();
+        Some(cg_pipe::json!({"rows":rows,"skill":self.menu.skill,"page":self.menu.page,
+            "next":(start+w.rows()<list.len()).then(||center(w.arrow(true))),
+            "previous":(start>0).then(||center(w.arrow(false))),"close":center(w.close()),
+            "recall":(w.kind==List::Pets && self.has_active_pet(pets)).then(||center(w.rect(258.0,173.0,57.0,17.0)))}))
+    }
+
     pub(super) fn main_panel_visible(&self) -> bool {
         self.action().is_some_and(|a| !self.blocked(a) && self.menu.owner == Some(a))
     }

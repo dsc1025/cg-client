@@ -472,8 +472,20 @@ impl Battle {
                     self.display_turn = Some(turn);
                 }
                 Step::Record(record) => {
+                    #[cfg(all(windows, feature = "automation"))]
+                    if let Some(run) = &mut self.runner {
+                        if let Event::Skill { id,cost,caster,results,.. } = &record.event {
+                            if *caster == self.me || *caster == self.me/10*10+(self.me+5)%10 {
+                                let hits = results.iter().map(|r|(r.target,r.amount,r.flags)).collect::<Vec<_>>();
+                                run.observe(cg_pipe::json!({"turn":self.display_turn,"caster":caster,
+                                    "event_id":id,"cost":cost,"hits":hits}));
+                            }
+                        }
+                    }
                     if !record.event.label().is_empty() {
                         self.playing = Some(record);
+                        #[cfg(all(windows, feature = "automation"))]
+                        if let Some(r) = &self.playing { crate::automation::event("battle", r.event.label()); }
                         self.start_motion(resources);
                         self.resolve_impact(resources);
                         break;

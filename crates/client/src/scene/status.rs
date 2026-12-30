@@ -122,6 +122,25 @@ fn title_button(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-80.0,p.y+CONTENT_TO
 fn position(p: Rect) -> Rect { Rect::new(p.x+p.w-PADDING-214.0,p.y+CONTENT_TOP,128.0,26.0) }
 
 impl Status {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn automation_name(&self) -> &str { &self.player.name }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn automation_value(&self, field:&str) -> Option<i32> {
+        match field {
+            "hp" => self.player.basic[0], "mp" => self.mp(), "gold" => self.gold(),
+            "level" => self.level(), "points" => Some(self.player.points), _ => None,
+        }
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn snapshot(&self) -> cg_pipe::Value {
+        let p = &self.player;
+        cg_pipe::json!({"name":p.name,"job":p.job,"level":self.level(),"hp":p.basic[0],
+            "max_hp":p.basic[1],"mp":self.mp(),"max_mp":p.basic[3],"gold":self.gold(),
+            "points":p.points,"open":self.open})
+    }
+
     pub(super) fn editing(&self) -> bool { !self.allocation.is_empty() || self.titles.editing() }
     pub(super) fn injury_and_souls(&self) -> (Option<i32>,Option<i32>) {
         (self.player.detail[11],self.player.detail[13])

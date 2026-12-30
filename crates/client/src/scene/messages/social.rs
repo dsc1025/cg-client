@@ -19,6 +19,13 @@ fn decode(value: &str) -> String {
 }
 
 impl Messages {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn social_snapshot(&self) -> cg_pipe::Value {
+        let s = &self.social;
+        let bank = s.bank.as_ref().map(|b|cg_pipe::json!({"gold":b.gold,"slots":b.slots}));
+        cg_pipe::json!({"joined":s.joined,"party":s.party,"trade":s.trade,"bank":bank})
+    }
+
     pub(in crate::scene) fn social_packet(&mut self, op: &str, rest: &str, player: i32) -> Option<()> {
         let state = &mut self.social;
         let (code,body) = rest.split_once(' ').unwrap_or((rest,""));

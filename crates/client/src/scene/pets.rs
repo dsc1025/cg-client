@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::mouse_position;
 use cg_core::{coords::Tile, resources::Resources};
 use super::bag::Bag;
 use crate::ui::{Edit, PanelLayout};
@@ -107,6 +109,23 @@ fn rename_action(p: Rect, i: usize) -> Rect { Rect::new(p.x+PADDING+210.0+i as f
 fn rename(p: Rect) -> Rect { Rect::new(skills(p).x-84.0,p.y+5.0,76.0,34.0) }
 
 impl Pets {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn snapshot(&self) -> cg_pipe::Value {
+        let p = self.frame.place(panel());
+        let pets = self.slots.iter().enumerate().filter_map(|(i,slot)| {
+            let pet = slot.as_ref()?;
+            let v = &pet.values;
+            let skills = pet.skills.iter().map(|s| cg_pipe::json!({
+                "slot":s.slot,"id":s.id,"name":s.name,"cost":s.cost
+            })).collect::<Vec<_>>();
+            Some(cg_pipe::json!({"slot":i,"name":pet.label(),"level":v[9],"hp":v[3],"max_hp":v[4],
+                "mp":v[5],"max_mp":v[6],"state":STATES[(v[24]&3) as usize],"flags":v[24],
+                "skills_synced":pet.skills_synced,"skills":skills,
+                "row":self.open.then(||crate::automation::center(row(p,i)))}))
+        }).collect::<Vec<_>>();
+        cg_pipe::json!({"open":self.open,"selected":self.selected,"pets":pets})
+    }
+
     pub(super) fn dragging(&self) -> bool { self.drag.is_some() }
 
     pub(super) fn has_pet(&self) -> bool { self.slots.iter().any(Option::is_some) }

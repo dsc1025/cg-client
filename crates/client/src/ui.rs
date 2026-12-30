@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::mouse_position;
 pub(crate) mod font;
 mod item_text;
 pub(crate) use item_text::ItemLine;

@@ -3,13 +3,13 @@ use serde_json::{Value, json};
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
-use tokio::net::windows::named_pipe::ClientOptions;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 
-async fn query(pid: u32) -> io::Result<Status> {
+async fn connect(pid: u32) -> io::Result<(NamedPipeClient, Status)> {
     let path = cg_pipe::path(pid);
     let mut pipe = loop {
         match ClientOptions::new().open(&path) {
@@ -26,12 +26,50 @@ async fn query(pid: u32) -> io::Result<Status> {
     if owner != pid {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "pipe owner mismatch"));
     }
-    let status = cg_pipe::receive(&mut pipe).await?;
-    pipe.write_u8(1).await?;
+    let status: Status = cg_pipe::receive(&mut pipe).await?;
     if status.pid != pid || instance_pid(&status.instance_id) != Some(pid) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid instance identity"));
     }
+    Ok((pipe, status))
+}
+
+async fn query(pid: u32) -> io::Result<Status> {
+    let (mut pipe, status) = connect(pid).await?;
+    pipe.write_u8(1).await?;
     Ok(status)
+}
+
+pub enum Output { Done, State(Value), Image(image::RgbaImage) }
+
+pub async fn execute(id: String, command: cg_pipe::Command) -> io::Result<Output> {
+    let pid = instance_pid(&id).ok_or_else(|| io::Error::other("invalid instance_id"))?;
+    let seconds = match &command {
+        cg_pipe::Command::Wait { .. } => 23,
+        cg_pipe::Command::Combat(_) | cg_pipe::Command::Series {..} => 49,
+        _ => 15,
+    };
+    timeout(Duration::from_secs(seconds), async {
+        let (mut pipe, status) = connect(pid).await?;
+        if status.instance_id != id { return Err(io::Error::other("instance changed")); }
+        pipe.write_u8(2).await?;
+        cg_pipe::send(&mut pipe, &cg_pipe::Request { instance_id: id, command }).await?;
+        let result = match cg_pipe::receive(&mut pipe).await? {
+            cg_pipe::Reply::Done => Ok(Output::Done),
+            cg_pipe::Reply::State(value) => Ok(Output::State(value)),
+            cg_pipe::Reply::Error(message) => Err(io::Error::other(message)),
+            cg_pipe::Reply::Image { width, height } => {
+                let pixels = width as usize * height as usize;
+                if pixels == 0 || pixels > cg_pipe::MAX_PIXELS {
+                    return Err(io::Error::other("invalid screenshot dimensions"));
+                }
+                let mut image = image::RgbaImage::new(width.into(), height.into());
+                pipe.read_exact(&mut *image).await?;
+                Ok(Output::Image(image))
+            }
+        };
+        pipe.write_u8(1).await?;
+        result
+    }).await.map_err(|_| io::Error::other("command timed out; check state before retrying"))?
 }
 
 fn instance_pid(id: &str) -> Option<u32> {

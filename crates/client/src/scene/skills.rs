@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::mouse_position;
 use std::collections::BTreeMap;
 use macroquad::prelude::*;
 
@@ -69,6 +71,34 @@ fn arrow(p: Rect, y: f32, right: bool) -> Rect {
 }
 
 impl Skills {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn automation_value(&self, slot:i32, field:&str) -> Result<Option<i32>,&'static str> {
+        if !self.synced { return Err("skills not synchronized"); }
+        let Some(skill) = self.list.get(&slot) else { return Ok(None) };
+        Ok(match field { "id"=>Some(skill.id), "level"=>Some(skill.level), "exp"=>Some(skill.exp), _=>None })
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn skill_slot(&self, id: i32) -> Option<i32> {
+        self.order.iter().copied().find(|s| self.list.get(s).is_some_and(|v|v.id == id))
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn snapshot(&self) -> cg_pipe::Value {
+        let skills = self.list.iter().map(|(slot,s)| {
+            let techs = s.techs.iter().map(|t| cg_pipe::json!({
+                "name":t.name,"level":t.level,"cost":t.cost,"flags":t.flags,"enabled":t.enabled
+            })).collect::<Vec<_>>();
+            cg_pipe::json!({"slot":slot,"id":s.id,"name":s.name,"level":s.level,
+                "limit":s.limit,"exp":s.exp,"techs":techs})
+        }).collect::<Vec<_>>();
+        let p = self.frame.place(panel());
+        let rows = self.open.then(||self.order.iter().skip(self.page()*PAGE).take(PAGE)
+            .enumerate().map(|(i,slot)|cg_pipe::json!({"slot":slot,
+                "center":crate::automation::center(row(p,i))})).collect::<Vec<_>>());
+        cg_pipe::json!({"open":self.open,"synced":self.synced,"order":self.order,"skills":skills,"rows":rows})
+    }
+
     pub(super) fn has_battle_skill(&self, mask: u32) -> bool {
         self.order.iter().any(|&slot| slot < 32 && mask & (1 << slot) != 0
             && self.list[&slot].techs.iter().any(|tech| tech.enabled))

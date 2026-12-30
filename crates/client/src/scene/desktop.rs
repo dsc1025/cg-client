@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::{mouse_position, is_mouse_button_down};
 use cg_core::{coords::Tile,resources::Resources};
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};

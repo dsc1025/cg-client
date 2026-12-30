@@ -85,6 +85,71 @@ pub struct Login {
 }
 
 impl Login {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn gm_value(&self, character:&str, slot:Option<i32>, field:&str)
+        -> Result<Option<i32>,&'static str> {
+        if character.is_empty() || self.desktop.status.automation_name() != character ||
+            self.state != State::Playing || self.battle.active || self.world.is_none() {
+            return Err("character or scene changed");
+        }
+        match slot {
+            Some(i) => self.desktop.skills.automation_value(i,field),
+            None => Ok(self.desktop.status.automation_value(field)),
+        }
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn combat(&mut self) -> Option<&mut Option<crate::automation::combat::Run>> {
+        self.battle.active.then_some(&mut self.battle.runner)
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn walk(&mut self, group:i32, floor:u32, x:i32, y:i32) -> Result<cg_pipe::Value,&'static str> {
+        if self.state != State::Playing || self.battle.active || self.messages.modal() {
+            return Err("map input unavailable");
+        }
+        self.world.as_mut().ok_or("offline")?.walk(group,floor,x,y)
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn stop_walk(&mut self) {
+        if let Some(world) = &mut self.world { world.stop_automation(); }
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn gm(&self, character: &str, line: &str) -> Result<cg_pipe::Value, &'static str> {
+        let name = cg_pipe::gm::validated(line).ok_or("unsupported command")?;
+        if self.state != State::Playing || self.battle.active || self.messages.modal() {
+            return Err("requires idle map with chat and dialogs closed");
+        }
+        if character.is_empty() || self.desktop.status.automation_name() != character {
+            return Err("character mismatch");
+        }
+        let tile = self.world.as_ref().and_then(|w|w.stationary_tile()).ok_or("not stationary")?;
+        self.connection.as_ref().ok_or("offline")?.chat(tile.x,tile.y,line)
+            .map_err(|_|"chat queue failed")?;
+        crate::automation::event("gm_queued",name);
+        Ok(cg_pipe::json!({"queued":true,"command":name,"character":character}))
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn snapshot(&self, topic: cg_pipe::Topic) -> Result<cg_pipe::Value, &'static str> {
+        use cg_pipe::Topic;
+        let world = self.world.as_ref().ok_or("not in online game")?;
+        Ok(match topic {
+            Topic::Map => world.snapshot(false),
+            Topic::Entities => world.snapshot(true),
+            Topic::Player => self.desktop.status.snapshot(),
+            Topic::Dialog => self.messages.snapshot(),
+            Topic::Skills => self.desktop.skills.snapshot(),
+            Topic::Pets => self.desktop.pets.snapshot(),
+            Topic::Inventory => self.desktop.bag.snapshot(),
+            Topic::Battle => self.battle.snapshot(&self.desktop.skills, &self.desktop.pets),
+            Topic::Social => self.messages.social_snapshot(),
+            Topic::Diagnostics => crate::automation::diagnostics(),
+        })
+    }
+
     pub fn new(server: String, server_name: String) -> Self {
         let mut login = Self {
             fields: Default::default(), focus: 0, state: State::Form, server, server_name,
@@ -201,6 +266,13 @@ impl Login {
               effects: &mut Effects) -> Result<(), String> {
         let connection = self.connection.as_ref().ok_or("连接已关闭")?;
         let (op, rest) = line.split_once(' ').unwrap_or((line, ""));
+        #[cfg(all(windows, feature = "automation"))]
+        if self.world.is_some() { crate::automation::packet("received", op); }
+        #[cfg(all(windows, feature = "automation"))]
+        if op == "Zd" && self.world.is_some() && (rest.starts_with("GM command") ||
+            rest.starts_with("Unknown GM") || rest.starts_with("Granted ")) {
+            crate::automation::event("gm_notice",rest);
+        }
         let notify = self.state == State::Playing && !self.battle.active && self.world.as_ref().is_some_and(Online::ready);
         let (code, text) = rest.split_once(' ').unwrap_or((rest, ""));
         if op != "LYIm" || !rest.starts_with("P|") { self.battle.pet_details_slot = None; }

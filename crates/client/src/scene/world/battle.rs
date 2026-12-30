@@ -56,6 +56,8 @@ enum Step {
 
 #[derive(Default)]
 pub struct Battle {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) runner: Option<crate::automation::combat::Run>,
     pub active: bool,
     _category: i32,
     background_id: u32,
@@ -107,6 +109,33 @@ pub struct Battle {
 fn hex(s: &str) -> Option<u32> { u32::from_str_radix(s,16).ok() }
 
 impl Battle {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn snapshot(&self, skills: &Skills, pets: &Pets) -> cg_pipe::Value {
+        if !self.active { return cg_pipe::json!({"active":false}); }
+        let field = Field::new(self.display_me);
+        let units = self.units.iter().enumerate().filter_map(|(i,u)| {
+            let unit = u.as_ref()?;
+            let pos = self.feet(&field,i);
+            let animation = unit.actor.as_ref().map(|a|[a.animation.id as usize,a.clip,a.player.index]);
+            Some(cg_pipe::json!({"position":i,"name":unit.name,"level":unit.level,
+                "hp":unit.hp,"max_hp":unit.max_hp,"mp":unit.mp,"max_mp":unit.max_mp,
+                "status":unit.status,"dead":unit.dead(),"feet":[pos.x,pos.y],"animation":animation}))
+        }).collect::<Vec<_>>();
+        let phase = match self.phase {
+            Phase::Closed=>"closed", Phase::AwaitScene=>"await_scene", Phase::AwaitReady=>"await_ready",
+            Phase::Input=>"input", Phase::Settling=>"settling",
+        };
+        let action = self.action().filter(|&a| !self.blocked(a)).map(|a|match a {
+            Action::Player=>"player", Action::Second=>"second", Action::Pet=>"pet",
+        });
+        cg_pipe::json!({"active":true,"phase":phase,"turn":self.turn,"display_turn":self.display_turn,
+            "me":self.me,"display_me":self.display_me,"pet_slot":self.active_pet_slot,"action":action,
+            "panel":self.main_panel_visible().then(||self.panel.snapshot()),
+            "menu":self.command_snapshot(skills,pets),"target":self.target,"units":units,
+            "playing":self.playing.as_ref().map(|r|r.event.label()),"pending":self.queue.len(),
+            "elapsed":self.elapsed,"finished":self.finished,"escaped":self.escaped,"notice":self.notice})
+    }
+
     pub(in crate::scene) fn reset(&mut self) {
         *self = Self { fever:self.fever, ..Self::default() };
     }
@@ -349,6 +378,18 @@ impl Battle {
         if self.finished {
             self.settle_age += dt.min(0.1);
             if self.settle_age < 0.36 || !self.queue.is_empty() { return Ok(()); }
+            #[cfg(all(windows, feature = "automation"))]
+            let mut confirmation = FrameInput::default();
+            #[cfg(all(windows, feature = "automation"))]
+            let input = if let Some(mut run) = self.runner.take() {
+                let leave = run.return_to_map && !run.expired();
+                run.observe(self.combat_stats());
+                run.finish("battle ended");
+                if leave {
+                    confirmation.keys_pressed.insert(KeyCode::Enter);
+                    &confirmation
+                } else { input }
+            } else { input };
             if let Some(age) = &mut self.leaving {
                 *age += dt.min(0.1);
                 if *age < 0.16 { return Ok(()); }
@@ -369,9 +410,24 @@ impl Battle {
         let Some(action) = self.action() else { return Ok(()) };
         let pet = action == Action::Pet;
         let pass = if pet { "W|FF" } else { "N" };
-        if self.blocked(action) { return self.submit(connection,action,pass); }
+        if self.blocked(action) {
+            #[cfg(all(windows, feature = "automation"))]
+            if let Some(run) = self.runner.take() { run.finish("actor blocked"); }
+            return self.submit(connection,action,pass);
+        }
+        #[cfg(all(windows, feature = "automation"))]
+        let auto_input = self.automatic_input(action,skills,pets);
+        #[cfg(all(windows, feature = "automation"))]
+        let input = auto_input.as_ref().unwrap_or(input);
         let before = self.menu.navigation();
         self.command_input(input,connection,action,skills,pets,bag,resources,dt)?;
+        #[cfg(all(windows, feature = "automation"))]
+        if self.submitted == Some(action) {
+            if let Some(mut run) = self.runner.take() {
+                if run.submitted() { run.finish("submitted"); }
+                else { self.runner = Some(run); }
+            }
+        }
         let after = self.menu.navigation();
         if self.submitted == Some(action) {
             effects.trigger(57);

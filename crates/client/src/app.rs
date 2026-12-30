@@ -49,6 +49,8 @@ pub async fn run(mut config: Config) {
         let start = Instant::now();
         let mut step = crate::timing::UpdateTimer::new("input");
         input.poll();
+        #[cfg(all(windows, feature = "automation"))]
+        if let Some(bridge) = &mut automation { bridge.poll(&mut input, &mut scenes); }
         match input.action(scenes.modal()) {
             Some(Action::Quit) => {
                 if scenes.request_quit() {
@@ -80,6 +82,8 @@ pub async fn run(mut config: Config) {
         scenes.draw();
         let drawn = Instant::now();
         if !scenes.opening() { renderer.draw_overlay(delta, &scenes); }
+        #[cfg(all(windows, feature = "automation"))]
+        if let Some(bridge) = &mut automation { bridge.drawn(); }
         let overlay_done = Instant::now();
         limiter.wait();
         let submit = Instant::now();

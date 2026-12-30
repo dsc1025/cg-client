@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "automation"))]
+use crate::automation::{mouse_position, is_mouse_button_down};
 use super::*;
 
 const RIM: Color = Color::from_hex(0x69551d);
@@ -84,6 +86,27 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn automation_button(&self, index: usize) -> Result<Option<Vec2>, &'static str> {
+        if self.elapsed < 17.0*0.016 { return Ok(None); }
+        let p = self.button(index).center();
+        if self.hover(p) != Some(index) { return Err("command disabled"); }
+        Ok(Some(p))
+    }
+
+    #[cfg(all(windows, feature = "automation"))]
+    pub(in crate::scene) fn snapshot(&self) -> cg_pipe::Value {
+        if self.background == 3 {
+            return cg_pipe::json!([{"name":"技能","center":crate::automation::center(self.pet_button())}]);
+        }
+        let controls = LABELS.iter().enumerate().map(|(i,name)|{
+            let r = self.button(i);
+            cg_pipe::json!({"name":name,"enabled":self.hover(r.center()) == Some(i),
+                "center":crate::automation::center(r)})
+        }).collect::<Vec<_>>();
+        cg_pipe::json!(controls)
+    }
+
     fn bounds(&self) -> Rect {
         let scale = (screen_width()/640.0).min(screen_height()/480.0);
         let remaining = 17.0-(self.elapsed/0.016).floor().min(17.0);
