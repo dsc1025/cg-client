@@ -1,4 +1,6 @@
 mod accounts;
+#[cfg(all(windows, feature = "automation"))]
+pub(crate) mod automatic;
 mod creation;
 mod registration;
 mod roles;
@@ -49,7 +51,7 @@ impl LoginLayout {
 
 #[derive(PartialEq, Eq)]
 enum State {
-    Form, Auth, List, Choose, Checking, Creating, ConfirmDelete(i32), Deleting(i32),
+    Form, Auth { persist: bool }, List, Choose, Checking, Creating, ConfirmDelete(i32), Deleting(i32),
     RefreshDeleted(i32), Entering, Loading, Playing, LoggingOut, Returning, Saving, Closed,
 }
 
@@ -192,7 +194,7 @@ impl Login {
     pub fn editing(&self) -> bool { self.state == State::Form }
 
     fn login_screen(&self) -> bool {
-        !self.creation.active() && matches!(self.state, State::Form | State::Auth | State::List)
+        !self.creation.active() && matches!(self.state, State::Form | State::Auth {..} | State::List)
     }
 
     fn focus_field(&mut self, index: usize) {
@@ -307,7 +309,7 @@ impl Login {
                 refresh.map_err(|_| "角色已保存，无法请求角色列表".to_owned())?;
             }
             _ if self.saving() => {}
-            "whV" if self.state == State::Auth => {
+            "whV" if matches!(self.state, State::Auth {..}) => {
                 if text == "block" { return Err("账号登录受限，请联系管理员".into()); }
                 match code {
                     "0" => {}
@@ -318,16 +320,18 @@ impl Login {
                 let password = std::mem::take(&mut self.fields[1]).value;
                 let name = &self.fields[0].value;
                 self.save_warning.clear();
-                match accounts::save(&self.server,name) {
-                    Ok(()) => {
-                        let value = self.remember.then_some(password.as_str());
-                        if accounts::password::set(&self.server,name,value).is_err() {
-                            self.save_warning = "无法更新系统保存的密码".into();
-                        } else {
-                            self.saved_account = self.remember.then(|| name.clone());
+                if matches!(self.state, State::Auth { persist:true }) {
+                    match accounts::save(&self.server,name) {
+                        Ok(()) => {
+                            let value = self.remember.then_some(password.as_str());
+                            if accounts::password::set(&self.server,name,value).is_err() {
+                                self.save_warning = "无法更新系统保存的密码".into();
+                            } else {
+                                self.saved_account = self.remember.then(|| name.clone());
+                            }
                         }
+                        Err(_) => self.save_warning = "无法保存本地账号记录".into(),
                     }
-                    Err(_) => self.save_warning = "无法保存本地账号记录".into(),
                 }
                 connection.send("Gp".into())?;
                 self.creation = Default::default();
@@ -626,7 +630,7 @@ impl Login {
                 self.connection = Some(conn);
                 if !self.remember { self.fields[1] = Edit::default(); }
                 window::set_ime_enabled(false);
-                self.wait(State::Auth, "正在连接并验证账号");
+                self.wait(State::Auth { persist:true }, "正在连接并验证账号");
                 return Ok(());
             }
             return Ok(());
@@ -745,15 +749,13 @@ impl Login {
             } else if let Some(place) = layout.create_slot(&self.roles,input) {
                 self.creation.open(place,resources);
             } else if layout.update(&mut self.roles,&mut self.selected,input,resources,dt) {
-                self.creation = Default::default();
-                connection.send(format!("emRV {} 0 0", number(self.roles[self.selected].registration)))?;
-                self.wait(State::Entering, "正在进入世界");
+                self.enter_role(self.selected)?;
             } else if self.selected != previous {
                 self.message.clear();
             }
         } else if get_time() > self.deadline {
             return Err(match self.state {
-                State::Auth => "登录认证超时，请重试",
+                State::Auth {..} => "登录认证超时，请重试",
                 State::Returning => "角色已保存，刷新角色列表超时，请重新登录",
                 State::Checking => "核对角色位置超时，未提交创建",
                 State::Creating => "未收到建角结果，请重新登录查看角色列表",
@@ -764,6 +766,15 @@ impl Login {
                 _ => "服务器响应超时",
             }.into());
         }
+        Ok(())
+    }
+
+    fn enter_role(&mut self, index: usize) -> Result<(),String> {
+        let connection = self.connection.as_ref().ok_or("连接已关闭")?;
+        connection.send(format!("emRV {} 0 0", number(self.roles[index].registration)))?;
+        self.selected = index;
+        self.creation = Default::default();
+        self.wait(State::Entering, "正在进入世界");
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 ---
 name: cg-game-test
-description: 使用 cg-mcp 测试 Windows 魔力宝贝客户端。适用于多开、截图、键鼠操作、地图移动、NPC、GM 指令和批量准备、角色技能、宠物、自动战斗、连续遇敌、技能等级批测、背包、商店、组队、性能和回归诊断。仅分析 Rust 源码时使用 cg-client-rust。
+description: 使用 cg-mcp 测试 Windows 魔力宝贝客户端。适用于多开、登录、选角、重登、切换角色、截图、键鼠操作、地图移动、NPC、GM 指令和批量准备、角色技能、宠物、自动战斗、连续遇敌、技能等级批测、背包、商店、组队、性能和回归诊断。仅分析 Rust 源码时使用 cg-client-rust。
 ---
 
 # 魔力宝贝客户端测试
@@ -10,6 +10,7 @@ description: 使用 cg-mcp 测试 Windows 魔力宝贝客户端。适用于多�
 ## 按任务加载
 
 - 客户端发现、选择、状态、掉线或多开验收，读取 [客户端管理](references/client.md)。
+- 登录、选角、重登或换角色，先读 [登录自动化](references/login.md)，优先一次提交 login_game、select_role、relogin 或 switch_role。
 - 截图、鼠标键盘输入、停止操作或检查后台输入时，读取 [画面与输入](references/input.md)。
 - 测试条件准备、查 ID、GM 指令及命令批次，读取 [GM 指令](references/gm.md)。测试允许时主动用 GM 缩短准备时间，保留被测功能的正常操作步骤。
 - 人物行动、NPC、背包、技能、宠物、商店、银行、社交和组队，读取 [游戏操作](references/game.md)。

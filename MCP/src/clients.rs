@@ -45,7 +45,7 @@ pub async fn execute(id: String, command: cg_pipe::Command) -> io::Result<Output
     let pid = instance_pid(&id).ok_or_else(|| io::Error::other("invalid instance_id"))?;
     let seconds = match &command {
         cg_pipe::Command::Wait { .. } => 23,
-        cg_pipe::Command::Combat(_) | cg_pipe::Command::Series {..} => 49,
+        cg_pipe::Command::Session(_) | cg_pipe::Command::Combat(_) | cg_pipe::Command::Series {..} => 49,
         _ => 15,
     };
     timeout(Duration::from_secs(seconds), async {

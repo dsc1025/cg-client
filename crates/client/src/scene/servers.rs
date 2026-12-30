@@ -45,6 +45,20 @@ impl Picker {
         Self { entries, selected: 0 }
     }
 
+    #[cfg(all(windows, feature = "automation"))]
+    pub(super) fn automation_server(&mut self, server: Option<usize>) -> Result<&str,&'static str> {
+        let index = match server {
+            Some(n) => n.checked_sub(1).ok_or("server starts at 1")?,
+            None if self.entries.len() == 1 => 0,
+            None => return Err("specify configured server number"),
+        };
+        let entry = self.entries.get(index).ok_or("unknown server")?;
+        let address = entry.address.trim();
+        if address.is_empty() { return Err("empty server address"); }
+        self.selected = index;
+        Ok(address)
+    }
+
     pub(super) fn update(&mut self, input: &FrameInput) -> Option<Scene> {
         let key = |k| input.keys_pressed.contains(&k);
         let count = self.entries.len();

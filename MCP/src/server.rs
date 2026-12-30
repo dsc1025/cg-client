@@ -1,6 +1,6 @@
 use crate::clients;
 use base64::prelude::{BASE64_STANDARD, Engine};
-use cg_pipe::{Combat, Command, Order, Step};
+use cg_pipe::{Combat, Command, Order, RoleTarget, Session, Step};
 use rmcp::{
     ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router,
     handler::server::wrapper::Parameters,
@@ -12,6 +12,37 @@ use tokio::sync::Mutex;
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct Target {
     instance_id: String,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LoginGame {
+    instance_id: String,
+    account: String,
+    /// Omit to use the saved Windows credential for this account and server.
+    password: Option<String>,
+    /// One-based configured server index. Required when choosing between multiple servers.
+    server: Option<usize>,
+    /// One-based role slot. Supply either role or name.
+    role: Option<usize>,
+    name: Option<String>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SelectRole {
+    instance_id: String,
+    /// One-based role slot. Supply either role or name.
+    role: Option<usize>,
+    name: Option<String>,
+}
+
+fn role_target(role: Option<usize>, name: Option<String>) -> Result<RoleTarget, ErrorData> {
+    match (role,name) {
+        (Some(n),None) if n > 0 => Ok(RoleTarget::Slot(n)),
+        (None,Some(name)) if !name.trim().is_empty() => Ok(RoleTarget::Name(name)),
+        _ => Err(ErrorData::invalid_params("provide exactly one positive role slot or exact name",None)),
+    }
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -201,6 +232,31 @@ impl Server {
     #[tool(description = "Submit one guard at player input.")]
     async fn battle_guard(&self, Parameters(t): Parameters<Target>) -> Result<CallToolResult, ErrorData> {
         Ok(single(t.instance_id,Order::Guard,None).await)
+    }
+
+    #[tool(description = "From Title, Servers or Login, authenticate once and enter the specified role. Prefer saved credentials. Returns verified map, character and coordinates. No credential updates.")]
+    async fn login_game(&self, Parameters(p): Parameters<LoginGame>) -> Result<CallToolResult, ErrorData> {
+        let role = role_target(p.role,p.name)?;
+        Ok(run(p.instance_id,Command::Session(Session::Login {
+            server:p.server,account:p.account,password:p.password,role
+        })).await)
+    }
+
+    #[tool(description = "From role selection, enter by one-based slot or exact name and wait for map readiness.")]
+    async fn select_role(&self, Parameters(p): Parameters<SelectRole>) -> Result<CallToolResult, ErrorData> {
+        let role = role_target(p.role,p.name)?;
+        Ok(run(p.instance_id,Command::Session(Session::Select(role))).await)
+    }
+
+    #[tool(description = "Save and leave the idle map, then re-enter the same character on this connection.")]
+    async fn relogin(&self, Parameters(p): Parameters<Target>) -> Result<CallToolResult, ErrorData> {
+        Ok(run(p.instance_id,Command::Session(Session::Relogin)).await)
+    }
+
+    #[tool(description = "Save and leave the idle map, then enter another role by one-based slot or exact name on this account.")]
+    async fn switch_role(&self, Parameters(p): Parameters<SelectRole>) -> Result<CallToolResult, ErrorData> {
+        let role = role_target(p.role,p.name)?;
+        Ok(run(p.instance_id,Command::Session(Session::Switch(role))).await)
     }
 
     #[tool(description = "Request escape at player input. Submission does not guarantee escape.")]

@@ -83,6 +83,7 @@ pub struct Bridge {
     batch: Option<batch::Batch>,
     waits: Vec<conditions::Wait>,
     series: Option<series::Series>,
+    session: Option<(crate::scene::SessionJob, Answer)>,
     capture: Option<Answer>,
 }
 
@@ -113,12 +114,16 @@ impl Bridge {
             let Ok((command, answer)) = self.jobs.try_recv() else { break };
             if answer.is_closed() { continue; }
             if !matches!(&command, Command::Stop | Command::Read(_) | Command::Screenshot | Command::Wait {..}) &&
-                (self.series.is_some() || self.batch.is_some() || self.controls.busy() ||
+                (self.session.is_some() || self.series.is_some() || self.batch.is_some() || self.controls.busy() ||
                     manual || scenes.combat().is_some_and(|s|s.is_some())) {
                 let _ = answer.send(Err("input busy"));
                 continue;
             }
             match command {
+                Command::Session(plan) => {
+                    self.controls.stop();
+                    self.session = Some((crate::scene::SessionJob::new(plan),answer));
+                }
                 Command::Series {character,encounters,min_hp} => {
                     self.controls.stop();
                     self.series = series::Series::begin(character,encounters,min_hp,answer);
@@ -149,6 +154,7 @@ impl Bridge {
                     let _ = answer.send(data);
                 }
                 Command::Stop => {
+                    if let Some((_,answer)) = self.session.take() { let _ = answer.send(Err("session stopped")); }
                     if let Some(series) = self.series.take() { series.finish("stopped"); }
                     if let Some(run) = scenes.combat().and_then(Option::take) { run.finish("stopped"); }
                     self.waits.clear();
@@ -173,6 +179,18 @@ impl Bridge {
             else { self.batch = batch.tick(scenes); }
         }
         self.controls.apply(input, scenes.modal());
+        if let Some((mut job,answer)) = self.session.take() {
+            if answer.is_closed() { return; }
+            if manual {
+                let _ = answer.send(Err("session interrupted by manual input"));
+                return;
+            }
+            match job.tick(scenes,input) {
+                Ok(None) => self.session = Some((job,answer)),
+                Ok(Some(data)) => { let _ = answer.send(Ok(Output::State(data))); }
+                Err(reason) => { let _ = answer.send(Err(reason)); }
+            }
+        }
     }
 
     pub fn drawn(&mut self) {
@@ -207,7 +225,7 @@ pub fn start() -> Option<Bridge> {
         return None;
     }
     Some(Bridge { frames: tx, jobs: queue, controls: Default::default(), capture: None,
-        batch: None, waits: Vec::new(), series: None })
+        batch: None, waits: Vec::new(), series: None, session: None })
 }
 
 async fn serve(mut frames: watch::Receiver<Frame>, jobs: mpsc::Sender<Job>) -> io::Result<()> {

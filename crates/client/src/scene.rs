@@ -15,6 +15,8 @@ mod pets;
 mod skills;
 mod status;
 mod login;
+#[cfg(all(windows, feature = "automation"))]
+pub(crate) use login::automatic::SessionJob;
 mod servers;
 mod transition;
 mod world;

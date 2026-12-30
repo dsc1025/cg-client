@@ -1,6 +1,6 @@
 # 游戏操作
 
-先用 client_status 判断场景。Title 可用 Space 进入选服。Servers、Login、Roles 用截图辨认当前状态，登录凭据由用户处理。Roles 包含过渡阶段。没有明确授权不创建、删除角色或更改已保存凭据。Map 就绪后才读取在线数据。Offline 是离线浏览。
+先用 client_status 判断场景。Title、Servers、Login、Roles 优先使用 [登录自动化](login.md)。Roles 包含过渡阶段。没有明确授权不创建、删除角色或更改已保存凭据。Map 就绪后才读取在线数据。Offline 是离线浏览。
 
 ## 人物和地图
 

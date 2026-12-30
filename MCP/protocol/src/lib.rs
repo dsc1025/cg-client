@@ -4,7 +4,7 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const DIRECTORY: &str = r"\\.\pipe\";
-pub const PREFIX: &str = "cg-client-v3-";
+pub const PREFIX: &str = "cg-client-v4-";
 pub const MAX_PIXELS: usize = 4096 * 2160;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -26,7 +26,19 @@ pub enum Step {
 }
 
 #[derive(Serialize, Deserialize)]
+pub enum Session {
+    Login { server: Option<usize>, account: String, password: Option<String>, role: RoleTarget },
+    Select(RoleTarget),
+    Relogin,
+    Switch(RoleTarget),
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum RoleTarget { Slot(usize), Name(String) }
+
+#[derive(Serialize, Deserialize)]
 pub enum Command {
+    Session(Session),
     Screenshot, Input(Vec<Step>), Stop, Read(Topic),
     Wait { topic: Topic, pointer: String, equals: Value, timeout_ms: u32 },
     Combat(Combat),
