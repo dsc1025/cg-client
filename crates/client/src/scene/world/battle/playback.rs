@@ -36,13 +36,26 @@ impl Snapshot {
 
 impl Event {
     fn multi_strike(&self) -> bool {
-        matches!(self,Self::Skill { id,visual,results,.. } if !matches!(*id,400..=499|200200..=200210|200500..=200509)
+        matches!(self,Self::Skill { id,visual,results,.. } if !matches!(*id,400..=499|9500..=9599|200200..=200210|200500..=200509)
             && !(matches!(id/100,73|266) && matches!(visual.weapon,Some(1|2)) && results.iter().all(|h| h.flags & 0x10 == 0))
             && results.first().is_some_and(|hit| hit.physical))
     }
 
+    fn has_pierce_pair(&self) -> bool {
+        let Self::Skill { id:26000..=26099,results,caster,.. } = self else { return false };
+        let [front,rear,..] = results.as_slice() else { return false };
+        front.flags & 0x80010 == 0x80000 && rear.flags & 0x10 == 0
+            && front.actor == Some(*caster) && rear.actor == front.actor
+            && front.physical && rear.physical && front.target%10 >= 5 && rear.target == front.target-5
+    }
+
+    pub(super) fn piercing(&self) -> bool {
+        matches!(self,Self::Skill { index:0,.. }) && self.has_pierce_pair()
+    }
+
     pub(super) fn results(&self) -> &[ResultEntry] {
         match self {
+            Self::Skill { results,.. } if self.piercing() => &results[..2],
             Self::Skill { results,index,.. } if self.multi_strike() => &results[*index..=*index],
             Self::Combination { results,index } => &results[*index..=*index],
             Self::Skill { results,.. } | Self::Item(_,_,results,_) => results,
@@ -59,8 +72,10 @@ impl Event {
         let Some(current) = results.get(*index) else { return false };
         let Some(other) = (if next { index.checked_add(1) } else { index.checked_sub(1) })
             .and_then(|n| results.get(n)) else { return false };
+        let combo = matches!(self,Self::Skill { id:0..=99,.. })
+            && (current.flags | other.flags) & 0x10 == 0;
         current.physical && other.physical && current.actor == Some(i) && other.actor == Some(i)
-            && current.target == other.target && (if next { current } else { other }).flags & 0x20 == 0
+            && (combo || (current.target == other.target && (if next { current } else { other }).flags & 0x20 == 0))
     }
 
     pub(super) fn counter_exchange(&self) -> Option<(usize,usize,bool,bool)> {
@@ -76,9 +91,10 @@ impl Event {
         };
         let mut first = *index;
         while first > 0 && follows(first-1) { first -= 1; }
-        let more = follows(*index);
+        let paired = self.has_pierce_pair();
+        let more = follows(if paired && *index == 0 { 1 } else { *index });
         if first == *index && !more { return None; }
-        let opener = &results[first];
+        let opener = &results[if paired && first == 1 { 0 } else { first }];
         Some((opener.actor?,opener.target,first != *index,more))
     }
 
@@ -96,8 +112,9 @@ impl Event {
             return true;
         }
         if !self.multi_strike() { return false; }
+        let consumed = self.results().len();
         if let Self::Skill { results,index,.. } = self {
-            for next in *index+1..results.len() {
+            for next in *index+consumed..results.len() {
                 let hit = &results[next];
                 let absent = |i: usize| i < 20 && units[i].as_ref().is_none_or(Unit::dead);
                 if absent(hit.target) || hit.actor.is_some_and(absent) { continue; }

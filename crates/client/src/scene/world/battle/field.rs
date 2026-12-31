@@ -24,7 +24,10 @@ impl Field {
     }
 
     pub(super) fn facing(&self, from: usize, to: usize) -> u16 {
-        let delta = self.point(to)-self.point(from);
+        Self::direction(self.point(to)-self.point(from))
+    }
+
+    pub(super) fn direction(delta: Vec2) -> u16 {
         let x = delta.x/TILE_WIDTH;
         let y = delta.y/TILE_HEIGHT;
         ((x-y).atan2(-x-y)/std::f32::consts::FRAC_PI_4).round().rem_euclid(8.0) as u16
@@ -102,7 +105,8 @@ impl Battle {
             let phase = (self.elapsed/self.motion.duration()).clamp(0.0,1.0);
             let event = &record.event;
             if let Some(target) = record.event.approach_target(i) {
-                pos += field.approach(i,target)*self.motion.travel(i,self.elapsed);
+                let offset = field.approach(i,target);
+                pos += self.motion.approach_offset(i,self.elapsed,offset);
             } else if let Event::Escape(actor,code) = &record.event && *code != 0 {
                 let sign = if i/10 == field.side { 1.0 } else { -1.0 };
                 pos += Vec2::splat(self.motion.escape_offset(i,*actor,self.elapsed)*field.scale*sign);
@@ -169,8 +173,9 @@ impl Battle {
         if !record.event.ranged() || self.elapsed < self.motion.release { return; }
         if !self.motion.shots.is_empty() {
             let view = viewport();
+            let volley = matches!(&record.event,Event::Skill { id:9500..=9599,.. });
             let balls = self.motion.shots.iter().filter_map(|shot| {
-                let pos = shot.position(field,self.elapsed)?;
+                let pos = shot.position(field,self.elapsed,volley)?;
                 let point = WorldPoint { x:pos.x-view.x,y:pos.y-view.y };
                 let mut sprite = match &shot.visual {
                     motion::Projectile::Ball(a) | motion::Projectile::Missile(a,..) => self.textures.actor(a.pack,&a.animation.clips[a.clip],a.player.index,point)?,

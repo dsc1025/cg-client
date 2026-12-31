@@ -7,15 +7,20 @@ const ESCAPE_WINDUP: f32 = 120.0*TICK;
 const ESCAPE_STEP: f32 = 6.0;
 const ESCAPE_DISTANCE: f32 = 300.0*std::f32::consts::SQRT_2;
 const HIT_STEPS: usize = 14;
+const VOLLEY_REACTION: f32 = 44.0*TICK;
 const RECOIL_STEPS: usize = HIT_STEPS*2-1;
 const FALL_DELAY: f32 = (HIT_STEPS+54-1) as f32*TICK;
 
 fn frame_step(clip: &Clip) -> f32 { scaled_step(clip,100) }
 
-fn scaled_step(clip: &Clip, percent: u32) -> f32 {
+fn frame_countdown(clip: &Clip, percent: u32) -> u32 {
     let n = clip.frames.len() as u32;
     let ms = (clip.frame_time*n as f32*1000.0).round() as u32;
-    ((ms/(16*n)*percent/100).max(1)+1) as f32*TICK
+    (ms/(16*n)*percent/100).max(1)
+}
+
+fn scaled_step(clip: &Clip, percent: u32) -> f32 {
+    (frame_countdown(clip,percent)+1) as f32*TICK
 }
 
 #[derive(Default)]
@@ -264,9 +269,16 @@ pub(super) struct Shot {
 }
 
 impl Shot {
-    pub(super) fn position(&self, field: &Field, elapsed: f32) -> Option<Vec2> {
+    pub(super) fn position(&self, field: &Field, elapsed: f32, volley: bool) -> Option<Vec2> {
         if elapsed < self.start || elapsed >= self.arrival { return None; }
-        let start = field.point(self.from)-vec2(0.0,self.heights.x*field.scale);
+        let mut start = field.point(self.from)-vec2(0.0,self.heights.x*field.scale);
+        if volley {
+            let axis = (field.point(self.to)-field.point(self.from)).normalize_or_zero();
+            start += axis*self.offset*field.scale;
+            let aim = field.point(self.to)-vec2(0.0,self.heights.y*field.scale);
+            let tick = ((elapsed-self.start)/TICK).round();
+            return Some(start+(aim-start).normalize_or_zero()*10.0*tick*field.scale);
+        }
         let delta = field.point(self.to)-vec2(0.0,self.heights.y*field.scale)-start;
         let tick = ((elapsed-self.start)/TICK).floor();
         if matches!(self.visual,Projectile::Bomb(..)) {
@@ -352,6 +364,48 @@ impl Ride {
     }
 }
 
+fn strike_frame(clip: &Clip) -> usize {
+    clip.frames.iter().position(|f| (10000..20000).contains(&f.event)).unwrap_or(clip.frames.len()/2)
+}
+
+struct BowDraw {
+    start: f32,
+    facing: u16,
+    release: f32,
+    sound: u16,
+}
+
+#[derive(Default)]
+struct Volley {
+    draws: Vec<BowDraw>,
+    finish: f32,
+    slow: Vec<std::ops::Range<u32>>,
+    remainder: f32,
+    phase: u32,
+    delta: f32,
+}
+
+impl Volley {
+    fn frame_ticks(clip: &Clip) -> u32 {
+        frame_countdown(clip,33)
+    }
+
+    fn advance(&mut self, time: f32, dt: f32) -> f32 {
+        let mut tick = (time/TICK).round() as u32;
+        self.remainder += dt;
+        while self.remainder >= TICK {
+            self.remainder -= TICK;
+            self.phase = (self.phase+1)%4;
+            if self.phase == 0 || !self.slow.iter().any(|window| window.contains(&tick)) {
+                tick += 1;
+            }
+        }
+        let next = tick as f32*TICK;
+        self.delta = next-time;
+        next
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Timing {
     pub ride: Option<Ride>,
@@ -377,6 +431,9 @@ pub(super) struct Timing {
     started: [Option<f32>;20],
     falling: [bool;20],
     flight: [Flight;20],
+    volley: Volley,
+    held: [Option<usize>;20],
+    run_from: [Vec2;20],
     runs: [f32;20],
     returns: [f32;20],
     at_target: [bool;20],
@@ -404,7 +461,8 @@ impl Timing {
         latest.unwrap_or(first)
     }
 
-    pub(super) fn advance_time(&self, time: f32, dt: f32) -> f32 {
+    pub(super) fn advance_time(&mut self, time: f32, dt: f32) -> f32 {
+        if !self.volley.draws.is_empty() { return self.volley.advance(time,dt); }
         if !self.falling.contains(&true) { return time+dt; }
         let impact = (0..20).filter(|&i| self.falling[i]).map(|i| self.hit_time(i)).fold(self.impact,f32::min);
         let end = impact+RECOIL_STEPS as f32*TICK;
@@ -415,10 +473,16 @@ impl Timing {
         start+slow*0.25+(remaining-slow)
     }
 
+    fn reaction_tick(&self, since: f32) -> usize {
+        let tick = since/TICK;
+        if self.volley.draws.is_empty() { tick as usize } else { tick.round() as usize }
+    }
+
     pub(super) fn recoil(&self, i: usize, since: f32) -> Option<f32> {
         let steps = if self.falling[i] { RECOIL_STEPS } else { HIT_STEPS-1 };
-        if !(0.0..steps as f32*TICK).contains(&since) { return None; }
-        Some(if (since/TICK) as usize%2 == 0 { 5.0 } else { -5.0 })
+        let tick = self.reaction_tick(since);
+        if since < 0.0 || tick >= steps { return None; }
+        Some(if tick%2 == 0 { 5.0 } else { -5.0 })
     }
 
     pub(super) fn reacting(&self, i: usize, time: f32) -> bool {
@@ -656,7 +720,7 @@ impl Timing {
     pub(super) fn flight(&self, i: usize, time: f32) -> Option<Vec2> {
         let path = &self.flight[i].positions;
         if path.is_empty() || time < self.hit_time(i) { return None; }
-        let tick = ((time-self.hit_time(i))/TICK) as usize;
+        let tick = self.reaction_tick(time-self.hit_time(i));
         Some(path[tick.min(path.len()-1)]*vec2(screen_width(),screen_height()))
     }
 
@@ -666,13 +730,13 @@ impl Timing {
         (ticks*ESCAPE_STEP).min(ESCAPE_DISTANCE)*std::f32::consts::FRAC_1_SQRT_2
     }
 
-    pub(super) fn travel(&self, i: usize, time: f32) -> f32 {
+    pub(super) fn approach_offset(&self, i: usize, time: f32, offset: Vec2) -> Vec2 {
         let run = self.runs[i];
-        if run > 0.0 && time < run { return time/run; }
+        if run > 0.0 && time < run { return self.run_from[i].lerp(offset,time/run); }
         if self.returns[i] > 0.0 && time >= self.end {
-            return (1.0-(time-self.end)/self.returns[i]).clamp(0.0,1.0);
+            return offset*(1.0-(time-self.end)/self.returns[i]).clamp(0.0,1.0);
         }
-        if self.at_target[i] || run > 0.0 { 1.0 } else { 0.0 }
+        if self.at_target[i] || run > 0.0 { offset } else { Vec2::ZERO }
     }
 }
 
@@ -871,12 +935,20 @@ impl Battle {
             };
             timing.facing[i] = direction;
             if let Some(to) = event.approach_target(i) {
-                let distance = field.approach(i,to).length()/field.scale;
-                let run = (distance/8.0).ceil()*TICK;
+                let offset = field.approach(i,to);
+                let run_time = |delta: Vec2| (delta.length()/field.scale/8.0).ceil()*TICK;
+                let combo = matches!(event,Event::Skill { id:0..=99,.. });
                 timing.at_target[i] = exchange.is_some_and(|(_,_,counter,_)| counter) || event.connected_strike(i,false);
-                if !timing.at_target[i] { timing.runs[i] = run; }
-                if !exchange.is_some_and(|(_,_,_,more)| more || timing.falling[i]) && !event.connected_strike(i,true) {
-                    timing.returns[i] = run;
+                if combo && timing.at_target[i] && let Some(prev) = self.motion.held[i] {
+                    timing.run_from[i] = field.approach(i,prev);
+                    timing.runs[i] = run_time(offset-timing.run_from[i]);
+                } else if !timing.at_target[i] {
+                    timing.runs[i] = run_time(offset);
+                }
+                if event.connected_strike(i,true) {
+                    if combo { timing.held[i] = Some(to); }
+                } else if !exchange.is_some_and(|(_,_,_,more)| more || timing.falling[i]) {
+                    timing.returns[i] = run_time(offset);
                 }
                 timing.travel = timing.travel.max(timing.runs[i]);
             }
@@ -884,9 +956,10 @@ impl Battle {
                 let action = attack(event,i);
                 let clip = &actor.animation.clips[clip_index(actor,direction,action)];
                 let frames = clip.frames.len();
-                let strike = clip.frames.iter().position(|f| (10000..20000).contains(&f.event))
-                    .unwrap_or(frames/2);
-                let lead = strike as f32*frame_step(clip);
+                let strike = strike_frame(clip);
+                let volley = matches!(event,Event::Skill { id:9500..=9599,caster,.. } if *caster == i) && event.ranged();
+                let step = if volley { Volley::frame_ticks(clip) as f32*TICK } else { frame_step(clip) };
+                let lead = strike as f32*step;
                 timing.starts[i] = lead;
                 timing.impact = timing.impact.max(lead);
                 if clip.action == 5 && event.destination(i).is_some() {
@@ -898,7 +971,7 @@ impl Battle {
                         timing.hit_stop[i] = timing.hit_stop[i].max(ticks as f32*TICK);
                     }
                 }
-                recovery = recovery.max((frames-strike) as f32*frame_step(clip)+timing.hit_stop[i]);
+                recovery = recovery.max((frames-strike) as f32*step+timing.hit_stop[i]);
             }
             if !timing.falling[i] && event.hit(i) && !event.guarded(i) {
                 let clip = &actor.animation.clips[clip_index(actor,direction,8)];
@@ -912,6 +985,11 @@ impl Battle {
         timing.release = timing.impact;
         if event.ranged() || matches!(event,Event::Skill { id,.. } if matches!(id/100,19..=30|400)) {
             timing.impacts = event.results().iter().map(|h| (h.victim(),timing.release)).collect();
+        }
+        if event.piercing() {
+            let hits = event.results();
+            timing.impact += TICK;
+            timing.impacts = vec![(hits[0].victim(),timing.release),(hits[1].victim(),timing.impact)];
         }
         let slots = match event {
             Event::Pet(i,pet) if *i < 20 => {
@@ -974,6 +1052,7 @@ impl Battle {
             }
             timing.fall_end = timing.fall_end.max(start);
         } else if event.ranged() {
+            let mut draw = 0u32;
             for (n,hit) in event.results().iter().enumerate() {
                 if let Some(actor) = hit.actor && actor < 20 && hit.target < 20 {
                     let distance = field.point(actor).distance(field.point(hit.target))/field.scale;
@@ -1025,7 +1104,8 @@ impl Battle {
                         Event::Skill { id,visual,.. } if !matches!(*id,200200..=200210)
                             && (id/100 == 95 || matches!(visual.weapon,Some(1|3))) => {
                             let knife = visual.weapon == Some(1) && id/100 != 95;
-                            let angle = delta.y.atan2(delta.x).to_degrees();
+                            let axis = if id/100 == 95 { field.point(hit.target)-field.point(actor) } else { delta };
+                            let angle = axis.y.atan2(axis.x).to_degrees();
                             let direction = ((angle+11.25)/22.5).floor().rem_euclid(16.0) as u32;
                             let serial = if knife { 22090 } else { 22050 };
                             Some((Projectile::Weapon(serial+direction,None),source.x,if knife { 141 } else { 142 }))
@@ -1033,9 +1113,27 @@ impl Battle {
                         _ => None,
                     };
                     if let Some((visual,offset,sound)) = projectile {
-                        let arrival = timing.release+(((delta.length()-offset-20.0)/10.0).floor()+1.0).max(1.0)*TICK;
+                        let volley = matches!(event,Event::Skill { id:9500..=9599,.. });
+                        let range = if volley { distance } else { delta.length() };
+                        let flight = (((range-offset-20.0)/10.0).floor()+1.0).max(1.0);
+                        let (start,arrival) = if volley
+                            && let Some(a) = self.units[actor].as_ref().and_then(|u| u.actor.as_ref()) {
+                            let facing = field.facing(actor,hit.target);
+                            let clip = &a.animation.clips[clip_index(a,facing,5)];
+                            let strike = strike_frame(clip);
+                            let sound = clip.frames.get(strike).filter(|f| (10000..20000).contains(&f.event))
+                                .map_or(0,|f| f.sound());
+                            let step = Volley::frame_ticks(clip);
+                            let fire = draw+strike as u32*step;
+                            let release = fire as f32*TICK;
+                            if timing.volley.draws.is_empty() { timing.release = release; }
+                            timing.volley.draws.push(BowDraw { start:draw as f32*TICK,facing,release,sound });
+                            timing.volley.finish = (draw+clip.frames.len() as u32*step) as f32*TICK;
+                            draw = fire+1;
+                            (release,(fire as f32+flight)*TICK)
+                        } else { (timing.release,timing.release+flight*TICK) };
                         let sound = if hit.flags & 0x100 != 0 { 210 } else if hit.flags & 8 != 0 { 0 } else { sound };
-                        timing.shots.push(Shot { visual,offset,start:timing.release,from:actor,to:hit.target,heights,arrival,sound });
+                        timing.shots.push(Shot { visual,offset,start,from:actor,to:hit.target,heights,arrival,sound });
                         timing.impacts[n].1 = arrival;
                         timing.impact = timing.impact.max(arrival);
                     } else {
@@ -1057,10 +1155,22 @@ impl Battle {
             && event.results().first().is_some_and(|hit| hit.flags & 0x108 != 0) {
             recovery = 0.26;
         }
+        if !timing.volley.draws.is_empty() {
+            for i in 0..20 {
+                if !timing.falling[i] { continue; }
+                let tick = (timing.hit_time(i)/TICK).round() as u32;
+                timing.volley.slow.push(tick..tick+RECOIL_STEPS as u32);
+            }
+            for (n,hit) in event.results().iter().enumerate() {
+                if hit.flags & 0x128 == 0 && hit.amount.unwrap_or(0) > 0 {
+                    timing.fall_end = timing.fall_end.max(timing.result_time(n)+VOLLEY_REACTION);
+                }
+            }
+        }
         timing.hit_effects(event,resources,self);
         timing.fall_end = timing.fall_end.max(timing.impact+fall_duration);
         let minimum = if matches!(event,Event::Skill { .. } | Event::Combination { .. }) { 0.0 } else { 0.6 };
-        timing.end = (timing.impact+recovery.max(0.16)).max(minimum);
+        timing.end = (timing.impact+recovery.max(0.16)).max(minimum).max(timing.volley.finish);
         self.motion = timing;
     }
 
@@ -1117,6 +1227,11 @@ impl Battle {
                     }
                     self.motion.launched = true;
                 }
+                for draw in &mut self.motion.volley.draws {
+                    if self.elapsed >= draw.release && draw.sound != 0 {
+                        effects.trigger(std::mem::take(&mut draw.sound));
+                    }
+                }
                 for shot in &mut self.motion.shots {
                     if self.elapsed < shot.start { continue; }
                     if self.elapsed >= shot.arrival {
@@ -1158,6 +1273,8 @@ impl Battle {
             }
             for burst in &mut self.motion.bursts { burst.tick(self.elapsed,&mut self.textures,resources,effects); }
         }
+        let volley = event.is_some() && !self.motion.volley.draws.is_empty();
+        let unit_dt = if volley { self.motion.volley.delta } else { dt };
         for (i,unit) in self.units.iter_mut().enumerate() {
             let Some(unit) = unit else { continue };
             let impact = self.motion.reaction_time(i,self.elapsed);
@@ -1178,7 +1295,7 @@ impl Battle {
             let flying = falling && !self.motion.flight[i].positions.is_empty();
             let (action,start) = match event {
                 Some(e) if flying => {
-                    let tick = ((time-impact)/TICK) as usize;
+                    let tick = self.motion.reaction_tick(time-impact);
                     let flight = &mut self.motion.flight[i];
                     while let Some(&(at,id)) = flight.sounds.get(flight.next_sound) {
                         if tick < at { break; }
@@ -1217,21 +1334,34 @@ impl Battle {
                     || (time >= self.motion.end && self.motion.returns[i] > 0.0) => {
                     direction = self.motion.facing[i];
                     let start = self.motion.starts[i];
-                    if time >= self.motion.end+self.motion.returns[i] {
+                    if (volley && time >= self.motion.volley.finish)
+                        || time >= self.motion.end+self.motion.returns[i] {
                         direction = if i/10 == self.display_me/10 { 0 } else { 4 };
                         (0,None)
                     } else if self.motion.returns[i] > 0.0 && time >= self.motion.end {
                         direction ^= 4;
                         (3,Some(self.motion.end))
                     } else if time < self.motion.runs[i] {
+                        if self.motion.run_from[i] != Vec2::ZERO && let Some(to) = e.approach_target(i) {
+                            let field = Field::new(self.display_me);
+                            direction = Field::direction(field.approach(i,to)-self.motion.run_from[i]);
+                        }
                         (3,Some(0.0))
                     } else if !e.acts(i) || time < start { (0,None) }
                     else {
-                        if self.motion.hit_stop[i] > 0.0 && time >= self.motion.impact {
-                            time = (time-self.motion.hit_stop[i]).max(self.motion.impact);
+                        if let Some(draw) = self.motion.volley.draws.iter().rev().find(|d| d.start <= time) {
+                            direction = draw.facing;
+                            (5,Some(draw.start))
+                        } else {
+                            if self.motion.hit_stop[i] > 0.0 && time >= self.motion.impact {
+                                time = (time-self.motion.hit_stop[i]).max(self.motion.impact);
+                            }
+                            (attack(e,i),Some(start))
                         }
-                        (attack(e,i),Some(start))
                     }
+                }
+                Some(_) if volley && (time < impact || time >= impact+VOLLEY_REACTION) => {
+                    (if unit.guarding { 9 } else { 0 },None)
                 }
                 Some(Event::Guard(pos)) if *pos == i => (9,None),
                 Some(e) if e.guarded(i) => (9,None),
@@ -1251,12 +1381,15 @@ impl Battle {
             let clip = &actor.animation.clips[index];
             if dt > 0.0 && !frozen {
                 if let Some(start) = start {
-                    let step = if action == 10 && matches!(event,Some(Event::Escape(_,0))) {
+                    let step = if action == 5 && volley {
+                        Volley::frame_ticks(clip) as f32*TICK
+                    } else if action == 10 && matches!(event,Some(Event::Escape(_,0))) {
                         scaled_step(clip,30)
                     } else if !flying && matches!(action,8|9) && clip.action == action {
                         scaled_step(clip,50)
                     } else { frame_step(clip) };
-                    let progress = (time-start)/step;
+                    let progress = if volley { ((time-start)/TICK).round()/(step/TICK).round() }
+                        else { (time-start)/step };
                     let frame = if action == 5 && self.motion.hit_stop[i] > 0.0 && time == self.motion.impact {
                         progress.round() as usize
                     } else { progress.floor() as usize };
@@ -1269,7 +1402,7 @@ impl Battle {
                         if flying { continue; }
                         let strike = (10000..20000).contains(&frame.event) && event.is_some_and(|e| e.acts(i));
                         if strike && !self.motion.shots.is_empty() {
-                            if !matches!(event,Some(Event::Skill { id,.. }) if matches!(id/100,4|2005)) { effects.trigger(frame.sound()); }
+                            if !matches!(event,Some(Event::Skill { id,.. }) if matches!(id/100,4|95|2005)) { effects.trigger(frame.sound()); }
                             continue;
                         }
                         if strike && event.is_some_and(|e| e.missed(i)) { continue; }
@@ -1280,7 +1413,7 @@ impl Battle {
                     if falling { actor.player.paused = true; }
                     self.motion.started[i] = Some(start);
                 } else {
-                    actor.player.advance(clip,dt*clip.frame_time/scaled_step(clip,pace),looping,|frame| effects.trigger(frame.sound()));
+                    actor.player.advance(clip,unit_dt*clip.frame_time/scaled_step(clip,pace),looping,|frame| effects.trigger(frame.sound()));
                 }
             }
             self.textures.prepare_entity((actor.pack,clip.frames[actor.player.index].row as u64),clip.palette,resources);

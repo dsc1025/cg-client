@@ -189,6 +189,11 @@ fn event(f: &[&str]) -> Option<Event> {
                 Event::Appearance(caster,hex(body.get(start+2)?)?)
             } else {
                 let payload = &body[start+1..];
+                if matches!(visual.weapon,Some(1..=3))
+                    && payload.first().and_then(|v| tagged(v,'d')).and_then(position).is_some()
+                    && payload.get(1).and_then(|v| tagged(v,'f')).is_some() {
+                    visual.weapon = Some(0);
+                }
                 let mut results = match id/100 {
                     93 => {
                         let mut rest = payload;
